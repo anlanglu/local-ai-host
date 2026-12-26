@@ -2569,6 +2569,9 @@ def selftest() -> None:  # noqa: C901 - one linear script
         text, t = timed("reading a long prompt", 7, answer=20.0)
         ok("ran out of time after" in text and "didn't count" not in text and t.waited == 0,
            "time limit: a model reading and answering is work: waited %.1f, %s" % (t.waited, text[:120]))
+        text, t = timed("in line, then reading", 60, line=4.0, answer=8.0)
+        ok("AGENT DONE" in text and 3 <= t.waited <= 5.5,
+           "time limit: once the answer comes, the time it took to read isn't added to the wait: %.1f" % t.waited)
         text, t = timed("SLEEP after the line", 7, line=8.0)
         ok("ran out of time after" in text and 6 <= t.waited <= 9,
            "time limit: work after a wait still ends at the limit: waited %.1f, %s" % (t.waited, text[:120]))
