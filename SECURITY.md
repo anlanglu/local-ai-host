@@ -279,8 +279,9 @@ cancelled and discarded (nothing partial is stored); "stop" cancels at once.
   - **Tested.** `python3 local_ai_agent.py sandbox-check` tries all of the above
     on the host: 33 checks, each verified to work outside the sandbox and fail
     inside it. Re-run it after macOS or OpenCode updates.
-  - **Limits per task.** 2 running per key and 6 on the host; 20 minutes by
-    default (120 at most); 2 GB of files; 8 GB of memory; 2 GB of internet
+  - **Limits per task.** 2 running per key and 6 on the host; 20 minutes of
+    work by default (120 at most), plus up to 2 hours of waiting in line for
+    the host; 2 GB of files; 8 GB of memory; 2 GB of internet
     traffic. Breaking a limit kills the task's processes. Stragglers are
     found by an environment tag and killed too.
   - **What is on disk.**

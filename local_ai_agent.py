@@ -55,7 +55,17 @@ queued tasks do not start, unless they have waited QUEUE_PROMOTE_S. Its time lim
 starts. A person's own tasks (web chat, home base) still get 429 past their 2, as the chat page
 expects. A queued task keeps its key in memory like a running one, so a restart fails it too.
 
-Limits: 2 running tasks per key, 6 on the host, 20 min wall clock by default (120 max),
+Time limit (owner, 2026-12-26: "we need to exclude the waiting time"): max_minutes counts the time
+a task works, not the time it waits for the host. Of 785 tasks, 22 had run out of time, and in
+the latest most of the 20 or 30 minutes had gone by in line: two tasks on two models that don't
+fit in memory together unload each other's at every step. The clock stands still while everything
+the task has asked for is waiting: a model request in the router's queue (its model loading
+included), which the gateway reads from the comments the router sends meanwhile (ROUTER_WAITS), or
+a ComfyUI job that hasn't started (_watch_comfy). Reading a prompt and writing are work, and
+nothing is taken off while another of its requests is being answered. A task may wait MAX_WAITED_S
+in all, so one that never gets its turn still ends.
+
+Limits: 2 running tasks per key, 6 on the host, 20 min of work by default (120 max),
 2 GB of files in the work folder, 8 GB of memory for the task's processes, 2 GB of
 internet traffic. A task-server restart fails running tasks (the key was only in memory)
 and deletes their folders.
@@ -118,6 +128,15 @@ QUEUE_PROMOTE_S = 900               # a queued task starts after this even while
 QUEUE_TICK_S = 2.0
 DEFAULT_MINUTES = 20
 MAX_MINUTES = 120
+# Time spent waiting for the host doesn't count toward max_minutes, up to this much in all. The home
+# base gives a schedule's run 3 h (its limit is 30 minutes) and an Everything request 2 h 30 min
+# past its limit (HOST_WAIT_S there): keep this under both.
+MAX_WAITED_S = 2 * 3600
+# what the router sends every 1-2 s while a streamed request waits (_wait_streaming, _wait_session)
+ROUTER_WAITS = (b": queued", b": waiting for the previous turn in this session")
+WAIT_FRESH_S = 5.0                  # a request not heard to be waiting for this long is being answered
+COMFY_POLL_S = 2.0
+COMFY_WAITING = ("queued", "starting_comfyui", "submitted")     # a kit job ComfyUI has not started
 MAX_WORK_BYTES = 2 << 30
 MAX_RSS_KB = 8 << 20
 MAX_NET_BYTES = 2 << 30
@@ -645,7 +664,6 @@ class Task:
         self.status, self.phase, self.error = "starting", "starting", ""
         self.created = now()
         self.finished: Optional[float] = None
-        self.deadline = self.created + minutes * 60
         self.ws = WORK_ROOT / tid
         self.oc_port = 0
         self.procs: list = []
@@ -678,6 +696,49 @@ class Task:
         self.message = ""                   # the prompt, kept while it is queued
         self.ready = False                  # queued, and its folder and prompt are in place
         self.position = 0                   # place in the host's queue while queued
+        self.calls: dict = {}               # what it asked the host for: id -> when last heard waiting
+        self.waited = 0.0                   # seconds all of that was waiting (not in max_minutes)
+        self.wait_mark = 0.0                # up to when `waited` is settled
+
+    # -- the clock: time spent waiting for the host is not the task's (see "Time limit" at the top)
+
+    def _others_answered(self, call, t: float) -> bool:
+        """Caller holds self.lock: is another of its requests being answered?"""
+        return any(t - heard > WAIT_FRESH_S for c, heard in self.calls.items() if c is not call)
+
+    def call_began(self) -> object:
+        call = object()
+        with self.lock:
+            self.calls[call] = now()
+        return call
+
+    def call_waits(self, call) -> None:
+        """This request is still waiting: what has passed since it was last heard waiting (or was
+        sent) was a wait, unless another request was being answered or that time is counted."""
+        with self.lock:
+            t, heard = now(), self.calls.get(call)
+            if heard is None:
+                return
+            if not self._others_answered(call, t):
+                self.waited += max(0.0, t - max(heard, self.wait_mark))
+                self.wait_mark = t
+            self.calls[call] = t
+
+    def call_ended(self, call) -> None:
+        with self.lock:
+            t, heard = now(), self.calls.pop(call, None)
+            if heard is not None and t - heard > WAIT_FRESH_S:
+                self.wait_mark = t          # it was being answered until now: work, whatever else waited
+
+    def over_time(self) -> str:
+        """Why its time is up, or ""."""
+        waited = f"{int(self.waited // 60)} min" if self.waited >= 60 else ""
+        if now() - (self.started or self.created) - self.waited > self.minutes * 60:
+            return (f"ran out of time after {self.minutes:g} min of work, its limit (max_minutes)"
+                    + (f"; the {waited} it waited in line for the host didn't count" if waited else ""))
+        if self.waited > MAX_WAITED_S:
+            return f"waited in line for the host for {waited or 'too long'} in all, the most a task may"
+        return ""
 
     def answer(self) -> str:
         if self.last_msg and self.texts.get(self.last_msg):
@@ -711,6 +772,8 @@ class Task:
             v["finished"] = int(self.finished)
         if self.started:
             v["started"] = int(self.started)
+        if self.waited >= 1:
+            v["waited"] = int(self.waited)      # of the time since "started", spent in line
         if self.status == "queued":
             v["position"] = self.position
             v["waiting_s"] = int(now() - self.created)
@@ -873,7 +936,7 @@ class AgentRunner:
                 t.oc_port = next((p for p in OC_PORTS if p not in used and _port_free(p)), 0)
                 if not t.oc_port:
                     raise AgentError(503, "no free port for another agent task")
-                t.started, t.deadline = now(), now() + t.minutes * 60
+                t.started = now()
             self.tasks[tid] = t
             self.by_token[t.token] = t
         inherit = [i for i in (inherit or []) if isinstance(i, str)][:MAX_INHERIT_TASKS]
@@ -955,7 +1018,7 @@ class AgentRunner:
                 if not port:
                     break
                 t.oc_port, t.status, t.phase = port, "starting", "starting"
-                t.started, t.deadline, t.position = now(), now() + t.minutes * 60, 0
+                t.started, t.position = now(), 0
                 used.add(port)
                 active.append(t)
                 go.append(t)
@@ -1217,11 +1280,11 @@ class AgentRunner:
 
     def _watchdog(self, t: Task) -> None:
         while not t.done.is_set() and t.status in ACTIVE:
-            reason = ""
+            reason, late = "", t.over_time()
             if t.cancel.is_set():
                 reason = "cancelled"
-            elif now() > t.deadline:
-                reason = "ran out of time (its max_minutes)"
+            elif late:
+                reason = late
             elif t.net_bytes > MAX_NET_BYTES:
                 reason = f"used more than {MAX_NET_BYTES >> 30} GB of internet traffic"
             else:
@@ -1286,8 +1349,8 @@ class AgentRunner:
         t.key = ""                                # no longer needed in memory
         t.done.set()
         self.wake.set()                           # a slot is free: the queue looks again
-        log.info("agent task %s %s after %ds, %d steps, %d tool calls%s", t.id, status,
-                 int(t.finished - t.created), t.steps, len(t.tools), f": {err}" if err else "")
+        log.info("agent task %s %s after %ds, %d steps, %d tool calls, %ds in line%s", t.id, status,
+                 int(t.finished - t.created), t.steps, len(t.tools), int(t.waited), f": {err}" if err else "")
 
     def _meta_of(self, t: Task) -> dict:
         m = {"id": t.id, "owner": t.owner, "status": t.status, "model": t.model,
@@ -1297,6 +1360,8 @@ class AgentRunner:
             m["finished"] = t.finished
         if t.started:
             m["started"] = t.started        # "took" counts from here, not from the queue (review T3)
+        if t.waited >= 1:
+            m["waited"] = int(t.waited)
         if t.error:
             m["error"] = t.error
         if not m["pub"]:
@@ -1327,7 +1392,7 @@ class AgentRunner:
                 t.done.wait(seconds)
             return t.view()
         return {k: meta.get(k) for k in ("id", "status", "model", "created", "started", "finished",
-                                          "steps", "tool_calls", "tokens", "error")}
+                                          "waited", "steps", "tool_calls", "tokens", "error")}
 
     def result(self, tid: str, key: str) -> dict:
         t, meta = self._own(tid, key)
@@ -1385,7 +1450,7 @@ class AgentRunner:
             meta = self._meta(d.name)
             if meta and meta.get("owner") == owner:
                 out[meta["id"]] = {k: meta.get(k) for k in ("id", "status", "model", "created",
-                                                            "started", "finished", "steps",
+                                                            "started", "finished", "waited", "steps",
                                                             "tool_calls", "error")}
         with self.lock:
             for t in self.tasks.values():
@@ -1401,12 +1466,12 @@ class AgentRunner:
             live = [x for x in self.tasks.values() if x.status in PENDING]
         out = []
         for x in sorted(live, key=lambda x: (x.status == "queued", x.position or 0, x.created)):
-            started = x.started or now()
+            started, waited = x.started or now(), x.waited     # waited: in line since it started
             out.append({"status": "queued" if x.status == "queued" else "running", "owner": x.owner,
                         "key": x.key, "delegated": x.audience != "person", "model": x.model,
                         "position": x.position if x.status == "queued" else 0,
-                        "age_s": int(now() - x.created), "wait_s": int(started - x.created),
-                        "run_s": int(now() - x.started) if x.started else None})
+                        "age_s": int(now() - x.created), "wait_s": int(started - x.created + waited),
+                        "run_s": int(max(0.0, now() - x.started - waited)) if x.started else None})
         return out
 
     def task_for_token(self, token: str) -> Optional[Task]:
@@ -1669,7 +1734,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         finally:
             conn.close()
 
-    def _relay(self, resp, t: Optional[Task]) -> None:
+    def _relay(self, resp, t: Optional[Task], seen=None) -> None:
         self.send_response(resp.status, resp.reason)
         for k, v in resp.getheaders():
             if k.lower() not in HOP:
@@ -1682,9 +1747,36 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 break
             self.wfile.write(chunk)
             self.wfile.flush()
+            if seen is not None:
+                seen(chunk)
             if t is not None:
                 t.net_bytes += len(chunk)
         self.close_connection = True
+
+    @staticmethod
+    def _wait_reader(t: Task, call):
+        """Reads the start of a model's streamed answer for the router's "still waiting" comments, and
+        stops at the first data: from then on it is being answered. (Between the last comment and
+        the first data the model reads the prompt: work.)"""
+        buf, reading = bytearray(), True
+
+        def seen(chunk: bytes) -> None:
+            nonlocal reading
+            if not reading:
+                return
+            buf.extend(chunk)
+            *lines, rest = bytes(buf).split(b"\n")
+            buf[:] = rest
+            for line in lines:
+                line = line.strip()
+                if line in ROUTER_WAITS:
+                    t.call_waits(call)
+                elif line and not line.startswith(b":"):
+                    reading = False
+                    return
+            if len(rest) > 4096:            # not an event stream
+                reading = False
+        return seen
 
     # -- the model: token -> caller's key -----------------------------------------------
 
@@ -1710,13 +1802,52 @@ class GatewayHandler(BaseHTTPRequestHandler):
                    # part of the model's answer and of the next task's context
                    "x-local-ai-quiet": "1"}
         conn = http.client.HTTPConnection(*self.runner.router, timeout=1800)
+        call = t.call_began()
         try:
             conn.request(self.command, path, body=body, headers=headers)
-            self._relay(conn.getresponse(), None)
+            self._relay(conn.getresponse(), None, self._wait_reader(t, call))
         except OSError as exc:
             self._plain(502, f"the host's router did not answer: {exc}")
         finally:
+            t.call_ended(call)
             conn.close()
+
+    @staticmethod
+    def _watch_comfy(t: Task, args: dict, call, done: threading.Event) -> None:
+        """While a ComfyUI tool call is open: is the job it waits for still in line (behind other
+        jobs, for memory, while ComfyUI starts)? The kit's tools answer when the job is done, so the
+        job is the one the call names (wait_for_job), else the one that appeared since the call."""
+        cu = urllib.parse.urlsplit(COMFY_URL)
+        began, job, looks = now(), str(args.get("job_id") or ""), 0
+
+        def get(path: str) -> dict:
+            conn = http.client.HTTPConnection(cu.hostname or "127.0.0.1", cu.port or 80, timeout=10)
+            try:
+                conn.request("GET", path, headers={"Authorization": "Bearer " + t.key})
+                r = conn.getresponse()
+                v = json.loads(r.read() or b"{}") if r.status == 200 else {}
+                return v if isinstance(v, dict) else {}
+            except (OSError, ValueError, http.client.HTTPException):
+                return {}
+            finally:
+                conn.close()
+
+        while not done.wait(COMFY_POLL_S) and t.status in ACTIVE:
+            if not job:
+                looks += 1
+                new = [j for j in get("/v1/jobs").get("jobs") or [] if isinstance(j, dict)
+                       and isinstance(j.get("created"), (int, float)) and j["created"] >= began - 1]
+                if new:
+                    job = str(min(new, key=lambda j: j["created"]).get("job_id") or "")
+                elif looks >= 5:
+                    return                  # a tool that makes no job (a review, a list)
+            if not job:
+                continue
+            status = get("/v1/jobs/" + urllib.parse.quote(job, safe="")).get("status")
+            if status in COMFY_WAITING:
+                t.call_waits(call)
+            elif status:                    # started, or over: from here on it is work
+                return
 
     def _comfy(self) -> None:
         raw = self.headers.get("Authorization") or ""
@@ -1741,6 +1872,16 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 headers[h] = self.headers[h]
         cu = urllib.parse.urlsplit(COMFY_URL)
         conn = http.client.HTTPConnection(cu.hostname or "127.0.0.1", cu.port or 80, timeout=3600)
+        call, over = None, threading.Event()
+        try:
+            m = json.loads(body) if sub == "/mcp" and body else None
+        except ValueError:
+            m = None
+        if isinstance(m, dict) and m.get("method") == "tools/call":
+            params = m.get("params") if isinstance(m.get("params"), dict) else {}
+            args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+            call = t.call_began()
+            threading.Thread(target=self._watch_comfy, args=(t, args, call, over), daemon=True).start()
         try:
             conn.request(self.command, sub + (f"?{u.query}" if u.query else ""), body=body,
                          headers=headers)
@@ -1748,6 +1889,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
         except OSError as exc:
             self._plain(502, f"the host's ComfyUI server did not answer: {exc}")
         finally:
+            over.set()
+            if call is not None:
+                t.call_ended(call)
             conn.close()
 
     def _sched(self) -> None:

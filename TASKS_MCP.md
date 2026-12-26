@@ -49,7 +49,7 @@ a markdown file."* It has five tools:
 
 | Tool | What it does |
 |---|---|
-| `delegate_task` | Starts a task and waits up to 45 s. A slower task gives back a task id. `mode`: `agent` (the default) or `text` (one quick reply, no tools). `files`: files to put in the agent's folder (20 MB in all). `files_from`: an earlier agent task whose files the new one starts with, for follow-ups. `max_minutes`: time limit (default 20, at most 120). |
+| `delegate_task` | Starts a task and waits up to 45 s. A slower task gives back a task id. `mode`: `agent` (the default) or `text` (one quick reply, no tools). `files`: files to put in the agent's folder (20 MB in all). `files_from`: an earlier agent task whose files the new one starts with, for follow-ups. `max_minutes`: time limit in minutes of work (default 20, at most 120). |
 | `check_task` | Collects the result, or shows progress: steps, tool calls, and the last thing it did. The answer is the agent's final message. If it also wrote text between its tool calls, the result says so; `include_earlier: true` returns that text too. "took" counts from when the task started, not from when it was queued. |
 | `get_task_file` | Fetches a file the agent made. Text comes back as text, images as images. |
 | `cancel_task` | Stops a task, or deletes a finished one. |
@@ -63,7 +63,9 @@ key): two run at a time per key, and the rest wait in the host's queue, oldest f
 being refused. A waiting task doesn't start while someone's live chat is waiting for the host, so
 a batch of delegated work never slows people's chats down; after 15 minutes of waiting it starts
 anyway. `check_task` shows its place in the queue. Its time limit (`max_minutes`) starts when it
-starts. These two slots are separate from the two your own Tools chats on the chat page use, so a
+starts, and stands still whenever the task is only waiting for the host: for its model's turn (or for
+the model to load), or for a ComfyUI job to start. It may wait 2 hours in all; the result says how
+long it did. These two slots are separate from the two your own Tools chats on the chat page use, so a
 batch never blocks those. Text-mode tasks don't queue here: up to 16 run at once per key.
 
 Limits per task: 2 GB of files, 8 GB of memory and 2 GB of internet traffic. The agent can reach websites on ports 80 and 443 only. Web search goes through

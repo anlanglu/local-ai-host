@@ -605,6 +605,12 @@ MCP clients hand tasks to an agent on the host's models at
   lets through only ports 80/443 of public addresses. The final answer and
   the folder's files are sealed to the caller's key in `~/.local_ai/agent-tasks/`
   and deleted after 48 h.
+  A task's time limit (`max_minutes`, 20 by default) counts work only (2026-12-26): the clock
+  stands still while everything it asked for is in line, that is a model request the router
+  has not admitted yet (model loading included; the gateway reads the router's `: queued`
+  comments) or a ComfyUI job that has not started. At most 2 h of waiting (`MAX_WAITED_S`).
+  Before, 22 of 785 tasks ran out of time, the latest mostly while two models took turns in
+  memory. The log and the result say how long a task waited.
   In the web chat, when the person has a home base, the page sends its time zone and
   schedules (`schedules` in the task request) and the agent also gets a `schedules` MCP
   server on the gateway (`/sched/mcp`, answered in `local_ai_agent.sched_rpc`):
@@ -628,7 +634,7 @@ behind three Funnel routes: `/tasks` and the two OAuth `/.well-known/` paths at
 the root, because `/` is the router's.
 
 Tests:
-- `/usr/bin/python3 local-ai-tasks-mcp.py selftest` (120 checks, fake router, fake
+- `/usr/bin/python3 local-ai-tasks-mcp.py selftest` (160 checks, fake router, fake
   ComfyUI and fake OpenCode in the real sandbox).
 - `/usr/bin/python3 local_ai_agent.py sandbox-check` (33 escape and refusal checks
   on the live machine; re-run after macOS or OpenCode updates).

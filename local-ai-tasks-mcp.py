@@ -178,6 +178,12 @@ def fmt_dur(s: float) -> str:
     return f"{s // 3600}h {s % 3600 // 60:02d}m"
 
 
+def _in_line(v: dict) -> str:
+    """How much of an agent task's time went by waiting for the host (not in its time limit)."""
+    w = v.get("waited") or 0
+    return f", {fmt_dur(w)} of it waiting in line" if w >= 60 else ""
+
+
 def who(key: str) -> str:
     """A short, non-reversible tag for logs (never the key or its name)."""
     return hashlib.sha256(key.encode()).hexdigest()[:8] if key else "-"
@@ -513,8 +519,9 @@ def tool_defs(app: "App", models: list, key: str = "") -> list:
                                                    "'now make the picture bluer'.")},
                     "max_minutes": {"type": "integer", "minimum": 1,
                                     "maximum": local_ai_agent.MAX_MINUTES,
-                                    "description": ("Agent mode: time limit in minutes (default "
-                                                    f"{local_ai_agent.DEFAULT_MINUTES}).")},
+                                    "description": ("Agent mode: time limit in minutes of work (default "
+                                                    f"{local_ai_agent.DEFAULT_MINUTES}); time spent waiting "
+                                                    "in line for the host doesn't count.")},
                     "max_output_tokens": {"type": "integer", "minimum": 256,
                                           "description": ("Text mode: cap on the reply, including "
                                                           "reasoning (default: the model's "
@@ -776,7 +783,7 @@ class Tools:
             where = (f"working: {v.get('steps', 0)} steps and {v.get('tool_calls', 0)} tool "
                      "calls so far" + (f", last: {v['last_tool']}" if v.get("last_tool") else ""))
         return (f"Agent task {tid} is still {where} (running for "
-                f"{fmt_dur(time.time() - (v.get('started') or v.get('created') or time.time()))}).\n"
+                f"{fmt_dur(time.time() - (v.get('started') or v.get('created') or time.time()))}{_in_line(v)}).\n"
                 f'Call check_task with task_id="{tid}" to collect the result; each call waits up '
                 f"to {DEFAULT_WAIT_S}s. You can do other work in the meantime.")
 
@@ -862,7 +869,7 @@ class Tools:
             meta.append(f"{out_tok:,} output tokens")
         if v.get("finished") and (v.get("started") or v.get("created")):
             # from its start: time spent waiting in the queue is not its own (review T3)
-            meta.append(f"took {fmt_dur(v['finished'] - (v.get('started') or v['created']))}")
+            meta.append(f"took {fmt_dur(v['finished'] - (v.get('started') or v['created']))}{_in_line(v)}")
             if v.get("started") and v.get("created") and v["started"] - v["created"] >= 60:
                 meta.append(f"after {fmt_dur(v['started'] - v['created'])} in the queue")
         parts.append("\n\n— " + " · ".join(m for m in meta if m))
@@ -914,7 +921,8 @@ class Tools:
             line = (f"- {j['id']} · {j['_mode']} · {j.get('status')} · {j.get('model')} · "
                     f"started {fmt_dur(now_t - (j.get('created') or now_t))} ago")
             if j.get("finished"):
-                line += f" · took {fmt_dur(j['finished'] - (j.get('started') or j.get('created') or j['finished']))}"
+                line += (f" · took {fmt_dur(j['finished'] - (j.get('started') or j.get('created') or j['finished']))}"
+                         + _in_line(j))
             elif j.get("phase") and j["_mode"] == "text":
                 line += f" · {j['phase']}"
             if j["_mode"] == "agent" and j.get("tool_calls"):
@@ -1842,7 +1850,8 @@ req = urllib.request.Request(prov["baseURL"] + "/chat/completions",
                              data=json.dumps({"model": "x", "messages": []}).encode(),
                              headers={"Authorization": "Bearer " + prov["apiKey"],
                                       "Content-Type": "application/json"})
-reply = json.loads(urllib.request.urlopen(req, timeout=30).read())["choices"][0]["message"]["content"]
+raw = urllib.request.urlopen(req, timeout=90).read().decode()      # behind ": queued" lines while it waits in line
+reply = json.loads(raw[raw.index("{"):])["choices"][0]["message"]["content"]
 open("out.txt", "w").write("made by the agent\n")
 if "EARLY" in msg:
     ev("text", messageID="m1", text="EARLY FINDINGS before a tool call")
@@ -1931,6 +1940,11 @@ if "SLEEP" in msg:
     time.sleep(120)
 if "NAP" in msg:
     time.sleep(3)
+if "PICTURE" in msg:        # a kit tool that answers when its job is done
+    r = urllib.request.Request(comfy["url"], data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params":
+                               {"name": "generate_image", "arguments": {"prompt": "PICTURE"}}}).encode(),
+                               headers=dict(comfy["headers"], **{"Content-Type": "application/json"}))
+    urllib.request.urlopen(r, timeout=90).read()
 ev("text", messageID="m2", text="AGENT DONE: " + reply + note + " websearch="
    + str((cfg.get("websearch") or {}).get("provider")) + inh + aud + bnote + snote)
 ev("step_finish", messageID="m2", reason="stop", tokens={"input": 3, "output": 4, "cache": {"read": 0}})
@@ -1951,7 +1965,9 @@ def selftest() -> None:  # noqa: C901 - one linear script
     jobs: dict = {}
     jlock = threading.Lock()
     seen: list = []
-    rstate = {"chat": False}               # the fake router says a person's chat is waiting
+    # the fake router says a person's chat is waiting; how long a model request waits in line, then is answered
+    rstate = {"chat": False, "line": 0.0, "answer": 0.0}
+    cstate = {"line": 0.0, "run": 0.0, "jobs": {}}      # the same for a ComfyUI job, and its jobs
 
     class FakeRouter(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -2025,7 +2041,25 @@ def selftest() -> None:  # noqa: C901 - one linear script
             if self.path.endswith("/chat/completions"):      # the agent gateway, key swapped in
                 seen.append((owner, self.path, self.headers.get("x-local-ai-session-id", ""),
                              self.headers.get("x-local-ai-client", "")))
-                return self._j(200, {"choices": [{"message": {"content": "ROUTER SAW " + owner}}]})
+                said = {"choices": [{"message": {"content": "ROUTER SAW " + owner}}]}
+                if not rstate["line"] and not rstate["answer"]:
+                    return self._j(200, said)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+                try:
+                    end = time.time() + rstate["line"]
+                    while time.time() < end:            # as the router's _wait_streaming does
+                        time.sleep(0.5)
+                        self.wfile.write(b": queued\n\n")
+                        self.wfile.flush()
+                    time.sleep(rstate["answer"])        # reading the prompt: nothing is sent
+                    self.wfile.write(b"data: " + json.dumps(said).encode() + b"\n\n")
+                except OSError:
+                    pass
+                return None
             text = body["messages"][-1]["content"]
             jid = "chatjob_" + secrets.token_urlsafe(9).replace("-", "a")
             view = {"id": jid, "object": "chat.job", "status": "queued", "model": body["model"],
@@ -2093,13 +2127,21 @@ def selftest() -> None:  # noqa: C901 - one linear script
                 return
             if self.path.startswith("/v1/jobs/j1/files/"):
                 return self._send(200, PNG, "image/png")
-            self._send(200, b'{"jobs": []}')
+            if self.path.startswith("/v1/jobs/"):
+                j = cstate["jobs"].get(self.path.rsplit("/", 1)[-1])
+                return self._send(200, json.dumps({"job_id": "x", "status": "queued" if j and time.time() < j[1]
+                                                   else "running"}).encode())
+            # job.json always says "queued" until the end, and lists the key's older jobs too
+            rows = [{"job_id": k, "status": "queued", "created": v[0]} for k, v in cstate["jobs"].items()]
+            self._send(200, json.dumps({"jobs": [{"job_id": "older", "status": "queued", "created": 1.0}] + rows}).encode())
 
         def do_POST(self):
             owner = self._who()
             if owner is None:
                 return
-            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            if b"tools/call" in self.rfile.read(int(self.headers.get("Content-Length") or 0)):
+                cstate["jobs"]["j%d" % (len(cstate["jobs"]) + 1)] = (time.time(), time.time() + cstate["line"])
+                time.sleep(cstate["line"] + cstate["run"])
             self._send(200, json.dumps({"saw": owner, "path": self.path}).encode())
 
     PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(64))
@@ -2501,6 +2543,86 @@ def selftest() -> None:  # noqa: C901 - one linear script
             ok(not err and "AGENT DONE" in text, "queue: a task that waited long enough starts even while chats wait")
         finally:
             local_ai_agent.QUEUE_PROMOTE_S, rstate["chat"] = promote, False
+        # the time limit counts work, not waiting in line (owner, 2026-12-26)
+        agents = srv.RequestHandlerClass.app.agents
+
+        def timed(task: str, seconds: float, **state) -> tuple:
+            """Run a task with a limit of `seconds`; its result text and its Task."""
+            for k, v in state.items():
+                (cstate if k.startswith("c_") else rstate)[k[2:] if k.startswith("c_") else k] = v
+            try:
+                text, _ = tool(good, "delegate_task", {"task": task, "wait_seconds": 0})
+                t = agents.tasks[agent_id(text)]
+                t.minutes = seconds / 60
+                text, _ = tool(good, "check_task", {"task_id": t.id, "wait_seconds": 50})
+                return text, t
+            finally:
+                rstate.update(line=0.0, answer=0.0)
+                cstate.update(line=0.0, run=0.0)
+
+        text, t = timed("in line", 7, line=14.0)
+        ok("AGENT DONE" in text and 12 <= t.waited <= 15,
+           "time limit: 14 s in the router's queue don't count toward a 7 s limit: waited %.1f, %s" % (t.waited, text[:90]))
+        st, _, v = req("GET", f"/tasks/v1/agent/tasks/{t.id}", headers=H)
+        ok(v.get("waited") == int(t.waited) and agents._meta(t.id).get("waited") == int(t.waited),
+           "time limit: the task says how long it waited: %s" % v.get("waited"))
+        text, t = timed("reading a long prompt", 7, answer=20.0)
+        ok("ran out of time after" in text and "didn't count" not in text and t.waited == 0,
+           "time limit: a model reading and answering is work: waited %.1f, %s" % (t.waited, text[:120]))
+        text, t = timed("SLEEP after the line", 7, line=8.0)
+        ok("ran out of time after" in text and 6 <= t.waited <= 9,
+           "time limit: work after a wait still ends at the limit: waited %.1f, %s" % (t.waited, text[:120]))
+        most, local_ai_agent.MAX_WAITED_S = local_ai_agent.MAX_WAITED_S, 5
+        try:
+            text, t = timed("never its turn", 60, line=25.0)
+        finally:
+            local_ai_agent.MAX_WAITED_S = most
+        ok("the most a task may" in text, "time limit: a task that never gets its turn ends too: %s" % text[:120])
+        text, t = timed("PICTURE", 8, c_line=14.0)
+        ok("AGENT DONE" in text and 11 <= t.waited <= 15,
+           "time limit: a ComfyUI job's wait to start doesn't count: waited %.1f, %s" % (t.waited, text[:90]))
+        text, t = timed("PICTURE", 8, c_run=25.0)
+        ok("ran out of time after" in text and t.waited < 1,
+           "time limit: ComfyUI drawing it does count: waited %.1f, %s" % (t.waited, text[:120]))
+        router_src = (Path(__file__).resolve().parent / "local-ai-router.py").read_text()
+        ok(all('"%s' % w.decode()[2:] in router_src or 'b"%s' % w.decode() in router_src
+               for w in local_ai_agent.ROUTER_WAITS), "time limit: the router still says it with these words")
+        # two requests at once (a subagent's), on a made-up clock
+        clock, real_now = [1000.0], local_ai_agent.now
+        local_ai_agent.now = lambda: clock[0]
+        try:
+            t = local_ai_agent.Task("agent_clock0001", good, "m", "p", 20)
+            t.started = clock[0]
+
+            def pass_s(n: int, *waiting) -> float:
+                before = t.waited
+                for _ in range(n):
+                    clock[0] += 1
+                    for c in waiting:
+                        t.call_waits(c)
+                return round(t.waited - before, 1)
+
+            a, b = t.call_began(), t.call_began()
+            both = pass_s(60, a, b)                 # both in line: the time counts once
+            pass_s(6, b)                            # a is being answered (known after WAIT_FRESH_S)
+            one = pass_s(60, b)
+            t.call_ended(a)
+            alone = pass_s(30, b)                   # a is done; b still in line
+            t.call_ended(b)
+            idle = pass_s(100)                      # a shell command, say
+            ok((both, one, alone, idle) == (60, 0, 30, 0),
+               "time limit: two requests: both waiting counts once, one being answered is work: %s" %
+               ((both, one, alone, idle),))
+            clock[0] = t.started + 20 * 60 + t.waited - 1
+            early = t.over_time()
+            clock[0] += 2
+            late = t.over_time()
+            row = {"status": "running", "started": t.started, "created": t.started, "waited": 1500}
+            ok(early == "" and "after 20 min of work" in late and "the 1 min it waited" in late
+               and _in_line(row) == ", 25m 0s of it waiting in line" and _in_line({"waited": 5}) == "",
+               "time limit: 20 minutes of work, however long the line was: %r / %s" % (late, _in_line(row)))
+        finally:
+            local_ai_agent.now = real_now
         # the web chat's API
         H = {"Authorization": "Bearer " + good}
         st, _, info = req("GET", "/tasks/v1/agent/info", headers=H)

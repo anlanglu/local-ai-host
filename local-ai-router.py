@@ -3462,6 +3462,8 @@ class Handler(BaseHTTPRequestHandler):
                     })
                     announced = True
                 else:
+                    # (local_ai_agent.py reads this line and _wait_session's, ROUTER_WAITS there: a
+                    # task's time limit stands still while its request waits here)
                     self.wfile.write(b": queued\n\n")
                     self.wfile.flush()
             except OSError:           # any socket error, not only these two (audit R3)
