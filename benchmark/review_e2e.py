@@ -51,7 +51,7 @@ def check(label, cond, detail=""):
     print(("PASS " if cond else "FAIL ") + label + ((" -- " + str(detail)) if not cond else ""))
     if not cond: fails.append(label)
 
-FIRST, SECOND = "local-ai-qwen4-35b-a3b-8bit", "local-ai-qwen4-35b-a3b-openuncensored-8bit"  # allowed vision models, preference order
+FIRST, SECOND = "local-ai-mistral-5-nano-95b-a7b-openuncensored", "local-ai-qwen4-35b-a3b-openuncensored-8bit"  # allowed vision models, preference order
 
 # 1. model choice
 state["models"] = {}
@@ -60,14 +60,14 @@ check("nothing loaded -> the first vision model", st == 200 and out["model"] == 
 state["models"] = {"qwen4ou8": {"model_id": SECOND, "status": "ready"}}
 st, out = review(alice, question="q2")
 check("a loaded vision model is used (no new load)", out.get("model") == SECOND, out)
-state["models"] = {"qwen48": {"model_id": FIRST, "status": "ready"}, "qwen4ou8": {"model_id": SECOND, "status": "ready"}}
+state["models"] = {"mistral5u": {"model_id": FIRST, "status": "ready"}, "qwen4ou8": {"model_id": SECOND, "status": "ready"}}
 st, out = review(alice, question="q3")
 check("two loaded: the first in the preference", out.get("model") == FIRST, out)
-for gone in ("local-ai-gemma-4-26b-a4b-uncensored", "local-ai-gemma-4-31b"):   # retired 2026-12-22
+for gone in ("local-ai-gemma-4-26b-a4b-uncensored", "local-ai-gemma-4-31b",      # retired 2026-12-22
+             "local-ai-qwen4-35b-a3b-8bit", "local-ai-muse-glimmer-1.5-30b"):    # retired 2026-12-26
     st, out = review(alice, question="q5", model=gone)
     check(f"retired {gone} is refused", st == 400, (st, out))
-for n, (k, mid) in enumerate((("glimmer", "local-ai-muse-glimmer-1.5-30b"),             # added 2026-12-22
-                              ("glimmerou", "local-ai-muse-glimmer-1.5-30b-openuncensored"),
+for n, (k, mid) in enumerate((("glimmerou", "local-ai-muse-glimmer-1.5-30b-openuncensored"),   # added 2026-12-22
                               ("mistral5u", "local-ai-mistral-5-nano-95b-a7b-openuncensored"))):
     state["models"] = {k: {"model_id": mid, "status": "ready"}}
     st, out = review(alice, question=f"q{20 + 2 * n}")

@@ -6,7 +6,7 @@
 #
 # Usage: local-ai-serve.sh <model> [start|stop|status] [parallel=off|agent|throughput]
 #
-#   <model>             qwen48 | qwen4ou8 | glimmer | glimmerou | mistral5u (one per conf)
+#   <model>             mistral5u | qwen4ou8 | glimmerou (one per conf)
 #
 #   parallel=N          N concurrent requests, 1-16 (default: per model)
 #   parallel=agent      alias for 4

@@ -288,7 +288,7 @@ async def main():
     res, t = await call(alice, "review_image", {"image": img_h})
     c0 = rstate["calls"][0] if rstate["calls"] else {}
     check("alice: review_image of her result answers", not res.isError and "VERDICT: ok" in t
-          and "Model: local-ai-qwen4-35b-a3b-8bit" in t, t[:300])
+          and "Model: local-ai-mistral-5-nano-95b-a7b-openuncensored" in t, t[:300])
     check("review ran on the router with the admin key, credited to alice",
           c0.get("auth") == "Bearer " + admin and c0.get("for") == "Alice", {k: c0.get(k) for k in ("auth", "for")})
     check("the router got her decrypted image and the default check",
@@ -316,10 +316,10 @@ async def main():
     check("an unknown handle is refused", res.isError or "unknown handle" in t, t[:200])
     res, t = await call(bob, "review_image", {"image": "/etc/hosts"})
     check("a host path is refused", (res.isError or "not a handle" in t) and len(rstate["calls"]) == n, t[:200])
-    rstate["models"] = {"glimmer": {"model_id": "local-ai-muse-glimmer-1.5-30b", "status": "ready"}}
+    rstate["models"] = {"glimmerou": {"model_id": "local-ai-muse-glimmer-1.5-30b-openuncensored", "status": "ready"}}
     res, t = await call(bob, "review_image", {"image": handle, "question": "loaded model?"})
-    check("without a model: the vision model already loaded", "local-ai-muse-glimmer-1.5-30b" in t
-          and rstate["calls"][-1]["model"] == "local-ai-muse-glimmer-1.5-30b", t[:200])
+    check("without a model: the vision model already loaded", "local-ai-muse-glimmer-1.5-30b-openuncensored" in t
+          and rstate["calls"][-1]["model"] == "local-ai-muse-glimmer-1.5-30b-openuncensored", t[:200])
     rstate["models"] = {}
     # a slow review: the wait ends, the review carries on, the same call again picks it up
     rstate["delay"] = 3.0; n = len(rstate["calls"])

@@ -8,7 +8,7 @@ Tools (STUDIO_PLAN.md in ~/local_ai_host has the choices and the measurements be
   make_sound      sound effects, short music or soundscapes (Stable Audio 3 in MLX)
   make_music      songs with or without lyrics (ACE-Step 1.5 in MLX)
   read_text       text from an image or PDF (Apple Vision, or PaddleOCR-VL in MLX for tables)
-  look_at_video   what happens and what is said in a video (frames + transcript, read by qwen48)
+  look_at_video   what happens and what is said in a video (frames + transcript, read by a chat model)
   smooth_video    double or quadruple a video's frame rate (RIFE in MLX)
   get_job, cancel_job, list_jobs, fetch_output
 
@@ -72,7 +72,6 @@ VERSION = "2026-12-14"
 CAPABILITY = "studio"
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 LEASE_NAME = "studio"
-VISION_MODEL = "local-ai-qwen4-35b-a3b-8bit"          # qwen48: loaded for chat anyway, has a vision tower
 MAX_UPLOAD = 200 * 1024 * 1024
 MAX_INLINE = 25 * 1024 * 1024                       # data: URLs inside a tool call
 INLINE_OUT = 8 * 1024 * 1024                        # fetch_output returns smaller files inline
@@ -501,7 +500,9 @@ class Studio:
         return self._step(job, step)
 
     def _look(self, job: dict, params: dict, seen: dict) -> dict:
-        """Frames + transcript -> qwen48 through the router, with the caller's own key."""
+        """Frames + transcript -> a chat model through the router, with the caller's own key: one that is
+        loaded if any is (they all read pictures), else the default, as for image reviews."""
+        import local_ai_review
         work = self.jdir(job["job_id"]) / "work"
         q = str(params.get("question") or "Describe what happens in this video, scene by scene, and what is said.")
         content = [{"type": "text", "text": "These are %d frames from a %.0f-second video, in order, with their times, "
@@ -511,7 +512,7 @@ class Studio:
             b64 = base64.b64encode((work / f["file"]).read_bytes()).decode()
             content.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + b64}})
         content.append({"type": "text", "text": "Transcript: " + (seen.get("transcript") or "(no speech)")})
-        body = {"model": VISION_MODEL, "messages": [{"role": "user", "content": content}], "max_tokens": 3000,
+        body = {"model": local_ai_review.pick_model(job.get("_raw", ""), self.cfg["router"]), "messages": [{"role": "user", "content": content}], "max_tokens": 3000,
                 "temperature": 0.2, "stream": False}
         rq = urllib.request.Request(self.cfg["router"] + "/v1/chat/completions", data=json.dumps(body).encode(),
                                     method="POST", headers={"Authorization": "Bearer " + job.get("_raw", ""),

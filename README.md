@@ -42,7 +42,7 @@ Task Scheduler jobs, and stop with nothing changed if the host still uses the ol
 
 ## Overview
 
-Five local models run on a 128 GB MacBook via a FIFO RAM queue/router
+Three local models run on a 128 GB MacBook via a FIFO RAM queue/router
 (port 8100), exposed over Tailscale. Each remote user runs their own OpenCode
 so only prompts and token streams cross the wire (~1.2 MB/s upload).
 
@@ -50,11 +50,21 @@ so only prompts and token streams cross the wire (~1.2 MB/s upload).
 
 | Provider ID | Model | Session Bank |
 |---|---|---|
-| `local-ai-qwen48` | Qwen4 35B-A3B 8-bit *(unrestricted: every key; the default)* | 6 GB |
+| `local-ai-mistral5u` | Mistral 5 Nano 95B-A7B OpenUncensored, MoE, native MXFP4 experts *(restricted; the default)* | none |
 | `local-ai-qwen4ou8` | Qwen4 35B-A3B OpenUncensored 8-bit *(restricted)* | 6 GB |
-| `local-ai-glimmer` | Muse Glimmer 1.5 30B, dense, bf16 *(unrestricted)* | none |
 | `local-ai-glimmerou` | Muse Glimmer 1.5 30B OpenUncensored, dense, bf16 *(restricted)* | none |
-| `local-ai-mistral5u` | Mistral 5 Nano 95B-A7B OpenUncensored, MoE, native MXFP4 experts *(restricted)* | none |
+
+Every key a person has includes `restricted`, and a new one gets it by default (`key add`, key
+requests): without it a key can use no chat model.
+
+**The models that aren't uncensored were retired 2026-12-26, and Mistral 5 Nano became the default**
+(owner: "now the default prefered model is qwen, i want everyone to start using mistral. and i think i
+want to retire any model that's not uncensored ... since i have made everyone who would use this host a
+restricted access"): `qwen48` (port 8014, the default since 2026-12-14) and `glimmer` (8017) have no conf
+any more. A request that still names one is answered by another model (`RETIRED_TO` in
+`local-ai-router.py`, `SUCCESSOR` in `local-ai-tasks-mcp.py`): `local-ai-qwen48` -> mistral5u,
+`local-ai-glimmer` -> glimmerou. The older retired names that went to qwen48 go to mistral5u too.
+Meta's drafter `meta-models/Muse-Glimmer-1.5-30B-assistant` stays: glimmerou uses it.
 
 **The 6-bit Qwen4 packs were retired 2026-12-14** (owner: "retire both of the 6 bit models
 ... make qwen48 default. keep the 6 bit model files on the host though. we can come back to
@@ -65,14 +75,14 @@ those two models, deleting the files"): both packs (~90 GB), the Hugging Face ca
 entries (backups `*.bak-20261218-*-retire6bit`), fetch scripts and daemon/fetch logs. The usage
 history (`usage.jsonl`, `request-log-8008/8011.jsonl`) is kept. A request that still names one (an OpenCode config from before the
 installer that removed them) is answered by its 8-bit successor, same base model and class:
-`local-ai-qwen4` -> qwen48, `local-ai-qwen4ou` -> qwen4ou8 (`RETIRED_TO` in `local-ai-router.py`; the
+`local-ai-qwen4` -> qwen48 (mistral5u since 2026-12-26), `local-ai-qwen4ou` -> qwen4ou8 (`RETIRED_TO` in `local-ai-router.py`; the
 router rewrites the model id, logs the first use of each, and never lists them).
 
 **Inkling 2 Mini and both Gemma 4 models were retired 2026-12-22** (owner: "Let's retire inkling
 and the Gemma models"): `inkling` (port 8003), `gemma4u` (8015) and `gemma4` (8016) have no conf
 any more. In the week before, Gemma 4 26B Uncensored had ~36 requests from people, Gemma 4 31B 6
 and Inkling 2. Old OpenCode configs reach the default model of the same class: `local-ai-inkling`
-and `local-ai-gemma4` -> qwen48, `local-ai-gemma4u` -> qwen4ou8 (`RETIRED_TO`). Inkling was the last
+and `local-ai-gemma4` -> qwen48 (mistral5u since 2026-12-26), `local-ai-gemma4u` -> qwen4ou8 (`RETIRED_TO`). Inkling was the last
 model on the MTPLX engine (the MTPLX app's runtime). That engine's code left the launcher,
 router and setup script the same day, the app and its runtime were deleted from the host, and the
 project's own names went from mtplx to local-ai (see "The rename"). Nothing writes the MTPLX
@@ -267,7 +277,7 @@ Python files are byte-identical to the other three packs'. Benchmarked 2026-12-1
 (`results/M5Max-128GB/qwen48{,_long}.json`): within 1 GB of qwen4ou8 at every size,
 every needle found to 520k, 138 tok/s on prose with MTP; window 458752, BASE 69, KV 48.
 **Since 2026-12-14 the two oQ6e packs (the first two above) are retired** (see the Models
-table): qwen48 is the default model and qwen4ou8 the OpenUncensored one.
+table); **qwen48 since 2026-12-26**, which leaves qwen4ou8.
 
 **Gemma 4 26B-A4B Uncensored** (`gemma4u`, added 2026-12-16, **retired 2026-12-22**; owner: an uncensored Gemma 4, "is
 there any chance of running full 16B instead of the quantized model?", then this repo) is
@@ -315,7 +325,7 @@ predictable text 48 vs 7.2, after a 30k prompt 22 vs 4.4. By hand (2026-12-18, p
 lease): pong, arithmetic with thinking on and off, the vision test, a tool call and its result
 turn, Chinese.
 
-**Muse Glimmer 1.5 30B** (`glimmer`, and its uncensored twin `glimmerou`, added 2026-12-22; owner,
+**Muse Glimmer 1.5 30B** (`glimmer`, **retired 2026-12-26**, and its uncensored twin `glimmerou`, added 2026-12-22; owner,
 2026-12-21: "There is a new muse glimmer, can we support that? I want full 16 bit, normal and
 uncensored") is Meta's `meta-models/Muse-Glimmer-1.5-30B` (2026-12-18) at bf16 (59.6 GB, 12 shards,
 commit 4bc2b405), and `OpenUncensored/Muse-Glimmer-1.5-30B-Uncensored` (commit c3dfca9f: 104 o_proj /
@@ -780,9 +790,8 @@ cd ~/repos/local-ai-host
 ./local-ai-router.sh stop     # stop the router
 ./local-ai-router.sh check    # verify all 6 endpoints
 ./local-ai-router.sh key add <name>   # create a key for a remote user
-                                 # (add --classes unrestricted,testing to
-                                 #  grant specific model classes; default:
-                                 #  all classes except restricted)
+                                 # (default: every class; --classes grants
+                                 #  fewer, but every chat model is restricted)
 ./local-ai-router.sh key classes <name> --classes ...  # regrant an
                                  # existing key without re-issuing it
 ./local-ai-router.sh key rm <name>    # revoke a user's key
@@ -798,15 +807,15 @@ Models belong to one of four access classes (`~/.local_ai/model-classes.json`;
 models missing from that file are `unrestricted`): `unrestricted` = every
 key holder may use it; `testing` = every key holder except those whose key
 is granted fewer classes (e.g. a key granted only `unrestricted`);
-`restricted` = only keys explicitly granted it (two friends' keys, the
-owner's, and the admin key); `deprecated` = models on their way out, usable by the **admin key
+`restricted` = only keys granted it (every person's key since 2026-12, and the
+default for new ones; and the admin key); `deprecated` = models on their way out, usable by the **admin key
 only**: it cannot be granted to a named key (`key add/classes --classes
 deprecated` is refused, and a hand-edited grant containing it is ignored).
 New models should be added to `testing` or `restricted` with `model set`. Key grants live
 in `~/.local_ai/router-keys.json` (`classes` per key entry; keys without a
-grant default to `unrestricted` + `testing`). The admin key and `--no-auth`
-bypass class gating. As of 2026-12-22: `qwen48` and `glimmer` unrestricted; `qwen4ou8`,
-`glimmerou`, `mistral5u`, video, 3D, comfy and studio restricted. `deprecated` is only for the few days
+grant get every class but `deprecated`; until 2026-12-26 all but `restricted`). The admin key and `--no-auth`
+bypass class gating. As of 2026-12-26 everything is restricted: `mistral5u`,
+`qwen4ou8`, `glimmerou`, video, 3D, comfy and studio. `deprecated` is only for the few days
 before a retired model is removed. Run `./local-ai-router.sh model list` for the current
 assignment (the live `~/.local_ai/model-classes.json` is not in git).
 
@@ -816,7 +825,7 @@ Every model daemon is started by one script; per-model settings live in
 `model-config/<model>.conf`:
 
 ```bash
-./local-ai-serve.sh qwen48 start        # start a model (args from its conf)
+./local-ai-serve.sh mistral5u start     # start a model (args from its conf)
 ./local-ai-serve.sh qwen4ou8 status     # check one daemon
 ```
 
@@ -825,7 +834,7 @@ only to intervene manually. Each conf declares its memory estimate
 (`BASE_GB` for weights plus runtime overhead, `KV_KIB` per token, plus
 `PARALLEL`/`CONTEXT_WINDOW`); the router and the launcher both read those
 numbers instead of hardcoding any per-model rule. The figures come from the
-benchmarks below, so qwen4ou8 and qwen48 reserve 68 and 69 GB (+ KV) against the router's
+benchmarks below, so qwen4ou8 and mistral5u reserve 68 and 66.5 GB (+ KV) against the router's
 100 GB budget and no other chat model fits beside it; that falls out of the
 estimates, and you stop the other daemons first only if memory gets tight.
 The router never lowers a model's configured base to its idle footprint: the
@@ -874,7 +883,7 @@ results.
 ```bash
 benchmark/run.sh quick        # 1k-64k ladder on every conf: sanity check, ~1 h
 benchmark/run.sh              # the full ladder to ~250k tokens, all confs (hours)
-benchmark/run.sh qwen48,glimmer  # only some confs
+benchmark/run.sh mistral5u,glimmerou  # only some confs
 benchmark/run.sh media        # image + 3D jobs: peak memory, time, lease size
 benchmark/run.sh fit          # recompute recommendations from stored results
 benchmark/run.sh apply        # ...and rewrite BASE_GB / KV_KIB / CONTEXT_WINDOW
@@ -970,8 +979,8 @@ was disabled and his Mac Mini key renamed twice; the website merges all of the
 owner's names into one person (see the merged names below).
 
 Each key entry may carry a `"classes"` grant listing the model access
-classes it may use (entries without one default to `unrestricted` and
-`testing`). The router rejects chat requests for models whose class the
+classes it may use (entries without one get every class but
+`deprecated`). The router rejects chat requests for models whose class the
 key does not hold with HTTP 403 `model_not_allowed`, and `/v1/models`
 only lists the allowed models. The admin key can use every model
 regardless of class. Only inference reaches an engine (`ENGINE_POST_PATHS`:

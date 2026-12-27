@@ -61,7 +61,7 @@ Usage
     local-ai-router.py models
     local-ai-router.py model list|set <key> <class>   (per-model access class)
     local-ai-router.py key add|rm|list|show|classes    (per-key class grants)
-    local-ai-router.py estimate --model qwen48 --prompt-tokens 60000 --max-tokens 16000
+    local-ai-router.py estimate --model mistral5u --prompt-tokens 60000 --max-tokens 16000
     local-ai-router.py selftest
 
 Model access has four classes: unrestricted (every key), testing (every
@@ -71,7 +71,7 @@ deprecated (models on their way out: the admin key only; it can never be
 granted to a named key).
 
 OpenCode should point each provider at http://127.0.0.1:8100/<provider>/v1,
-for example http://127.0.0.1:8100/local-ai-qwen48/v1. The router strips the provider
+for example http://127.0.0.1:8100/local-ai-mistral5u/v1. The router strips the provider
 prefix, maps the model id to a pack, and queues or forwards from there.
 """
 
@@ -122,16 +122,18 @@ ADMIN_KEY_FILE = HOME / ".local_ai" / "router.key"
 # Model access classes. Each model belongs to exactly one class, recorded
 # per spec key in MODEL_CLASSES_FILE; models missing from that file are
 # "unrestricted". Each key entry may carry a "classes" grant listing the
-# classes it may use; keys without a grant get DEFAULT_KEY_CLASSES, so a
-# fresh key can use unrestricted and testing models but not restricted
-# ones. The admin key and --no-auth bypass class gating entirely.
+# classes it may use; keys without a grant get DEFAULT_KEY_CLASSES: all of
+# them since 2026-12-26, when the last unrestricted chat models were retired
+# (every person's key had them all by then; without restricted, a fresh key
+# could not chat at all). `key add NAME --classes ...` gives fewer. The admin
+# key and --no-auth bypass class gating entirely.
 MODEL_CLASSES_FILE = HOME / ".local_ai" / "model-classes.json"
 MODEL_CLASSES = ("unrestricted", "testing", "restricted", "deprecated")
 # Classes only the admin key may use: never grantable to a named key, and
 # ignored if one shows up in a key's grant (e.g. a hand-edited keys file).
 ADMIN_ONLY_CLASSES = ("deprecated",)
 DEFAULT_MODEL_CLASS = "unrestricted"
-DEFAULT_KEY_CLASSES = ("unrestricted", "testing")
+DEFAULT_KEY_CLASSES = ("unrestricted", "testing", "restricted")
 KEY_PREFIX = "mtr_"
 # Browsers: the website's chat page (timeshare-website chat.html, luckysourdough.com) calls
 # the router directly with the visitor's key. Only these origins get CORS headers; keys are
@@ -292,26 +294,30 @@ def load_specs(
 SPECS: tuple[Spec, ...] = load_specs()
 
 BY_KEY = {s.key: s for s in SPECS}
-# The 6-bit Qwen4 packs were retired 2026-12-14 (owner: "retire both of the 6 bit models ... make
-# qwen48 default"). A request that still names one (by provider path or model id: an OpenCode
-# config from before the installer that removed them) is answered by its 8-bit successor, the same
-# base model in the same access class, under the successor's own id (oMLX answers to no other),
-# until the person re-runs the installer with --update. Never listed in /router/models.
+# Retired models. A request that still names one (by provider path or model id: an OpenCode
+# config from before the installer that removed it) is answered by its successor, under the
+# successor's own id (oMLX answers to no other), until the person re-runs the installer with
+# --update. Never listed in /router/models. The 6-bit Qwen4 packs were the first (2026-12-14).
 # Providers and model ids start with PREFIX; until the rename (2026-12-22) they started with
-# OLD_PREFIX, and every retired model was only ever known by its old name.
+# OLD_PREFIX. Both forms are answered.
 PREFIX, OLD_PREFIX = "local-ai-", "mtplx-"
-RETIRED_TO = {OLD_PREFIX + k: v for k, v in {
-    "qwen4": "qwen48", "qwen4-35b-a3b": "qwen48",
+RETIRED_TO = {p + k: v for k, v in {
+    # Retired 2026-12-26 (owner: "i want everyone to start using mistral ... retire any model
+    # that's not uncensored"): the plain Qwen4 8-bit, the default until then, goes to the new
+    # default, and Meta's own Glimmer to its uncensored twin (same size, window and efforts).
+    "qwen48": "mistral5u", "qwen4-35b-a3b-8bit": "mistral5u",
+    "glimmer": "glimmerou", "muse-glimmer-1.5-30b": "glimmerou",
+    "qwen4": "mistral5u", "qwen4-35b-a3b": "mistral5u",         # went to qwen48 until 2026-12-26
     "qwen4ou": "qwen4ou8", "qwen4-35b-a3b-openuncensored": "qwen4ou8",
-    # Retired 2026-12-22 (owner: "Let's retire inkling and the Gemma models"): each goes to the
-    # default model of its access class, as above.
-    "inkling": "qwen48", "inkling-2-mini-optimized-quality": "qwen48",
-    "gemma4": "qwen48", "gemma-4-31b": "qwen48",
+    # Retired 2026-12-22 (owner: "Let's retire inkling and the Gemma models"): the unrestricted
+    # ones go to the default model.
+    "inkling": "mistral5u", "inkling-2-mini-optimized-quality": "mistral5u",
+    "gemma4": "mistral5u", "gemma-4-31b": "mistral5u",
     "gemma4u": "qwen4ou8", "gemma-4-26b-a4b-uncensored": "qwen4ou8",
-}.items() if v in BY_KEY}
+}.items() if v in BY_KEY for p in (PREFIX, OLD_PREFIX)}
 # The rename (2026-12-22): an OpenCode config written before it names each current model by
 # its old provider and model id. Answered the same way (renamed_to), until the person runs --update.
-DEFAULT_KEY = "qwen48" if "qwen48" in BY_KEY else (SPECS[0].key if SPECS else "")  # bare GETs
+DEFAULT_KEY = "mistral5u" if "mistral5u" in BY_KEY else (SPECS[0].key if SPECS else "")  # bare GETs
 BY_PROVIDER = {s.provider: s for s in SPECS}
 BY_MODEL_ID = {s.model_id: s for s in SPECS}
 # Accept a "provider/model" body too.
@@ -2291,8 +2297,6 @@ def models_payload(specs: list[Spec]) -> dict:
 # so the client installer can discover model IDs at install time.
 DISPLAY_NAMES: dict[str, str] = {
     "local-ai-qwen4ou8":  "Qwen4 35B-A3B OpenUncensored 8-bit",
-    "local-ai-qwen48":    "Qwen4 35B-A3B 8-bit",
-    "local-ai-glimmer":   "Muse Glimmer 1.5 30B",
     "local-ai-glimmerou": "Muse Glimmer 1.5 30B OpenUncensored",
     "local-ai-mistral5u": "Mistral 5 Nano 95B-A7B OpenUncensored",
 }
@@ -2491,8 +2495,8 @@ class KeyStore:
 
         A key entry may carry ``"classes": ["unrestricted", "testing"]``
         — the model classes it may use (see MODEL_CLASSES). Entries
-        without that field get DEFAULT_KEY_CLASSES: everything except
-        ``restricted`` models. The admin and no-auth pseudo-keys are
+        without that field get DEFAULT_KEY_CLASSES (every class
+        but the admin-only ones). The admin and no-auth pseudo-keys are
         never class-gated.
         """
         if name in ("admin", "no-auth"):
@@ -4030,7 +4034,7 @@ SMALL_TEST = "small-test"
 def with_small_test(specs: tuple[Spec, ...]) -> tuple[Spec, ...]:
     if not specs or any(s.key == SMALL_TEST for s in specs):
         return specs
-    base = next((s for s in specs if s.key == "qwen48"), specs[0])
+    base = next((s for s in specs if s.key == "qwen4ou8"), specs[0])
     return specs + (replace(base, key=SMALL_TEST, provider="local-ai-small-test", model_id=SMALL_TEST,
                             port=2, base_gb=34.5, kv_kib=41, parallel=8, context=196608,
                             output=16384, fast_lane=False, efforts=()),)
@@ -4070,9 +4074,9 @@ def _fast_lane_selftest() -> int:
 
 def _fast_lane_checks() -> int:
     fast = next((sp for sp in SPECS if sp.fast_lane), None)
-    if fast is None or "qwen48" not in BY_KEY or SMALL_TEST not in BY_KEY:
+    if fast is None or "mistral5u" not in BY_KEY or SMALL_TEST not in BY_KEY:
         return 0
-    big, mid = BY_KEY["qwen48"], BY_KEY[SMALL_TEST]
+    big, mid = BY_KEY["mistral5u"], BY_KEY[SMALL_TEST]
     assert fast.base_bytes + 1e9 < mid.base_bytes <= big.base_bytes
     checks = 0
 
@@ -4563,8 +4567,8 @@ def _selftest(_args: argparse.Namespace) -> int:
     import tempfile as _tf
     USAGE_LOG_FILE = Path(_tf.mkdtemp(prefix="local-ai-selftest-usage-")) / "usage.jsonl"
     # The checks below use the small test model (34.5 GB, see SMALL_TEST) and two models on the
-    # host today, qwen48 and qwen4ou8 (69 / 68 GB, large).
-    ink, ou, ou8 = BY_KEY[SMALL_TEST], BY_KEY["qwen48"], BY_KEY["qwen4ou8"]
+    # host today, mistral5u and qwen4ou8 (66.5 / 68 GB, large).
+    ink, ou, ou8 = BY_KEY[SMALL_TEST], BY_KEY["mistral5u"], BY_KEY["qwen4ou8"]
 
     # estimation is monotonic and caps at context
     body = {"messages": [{"role": "user", "content": "x" * (ink.context * 5)}], "max_tokens": 16384}
@@ -4582,13 +4586,13 @@ def _selftest(_args: argparse.Namespace) -> int:
     # lookup paths
     assert resolve_key({"model": ink.model_id}, None) == SMALL_TEST
     assert resolve_key({"model": f"{ink.provider}/{ink.model_id}"}, None) == SMALL_TEST
-    assert resolve_key({}, ou.provider) == "qwen48"
+    assert resolve_key({}, ou.provider) == "mistral5u"
 
     # FIFO order is preserved by the queue
     r = Router(dry_run=True, adopt=False)
     a = r.enqueue(SMALL_TEST, 1000, b"{}", "/v1/chat/completions", {},
                   provider=ink.provider, model_id=ink.model_id)
-    b = r.enqueue("qwen48", 1000, b"{}", "/v1/chat/completions", {},
+    b = r.enqueue("mistral5u", 1000, b"{}", "/v1/chat/completions", {},
                   provider=ou.provider, model_id=ou.model_id)
     assert [p.seq for p in r.pending] == [a.seq, b.seq]
     assert r.pending[0].key == SMALL_TEST
@@ -4596,30 +4600,30 @@ def _selftest(_args: argparse.Namespace) -> int:
     assert b.model_id == ou.model_id
 
     # provider prefix parsing
-    assert split_provider("/local-ai-qwen48/v1/chat/completions") == (
-        "local-ai-qwen48", "/v1/chat/completions"
+    assert split_provider("/local-ai-mistral5u/v1/chat/completions") == (
+        "local-ai-mistral5u", "/v1/chat/completions"
     )
-    assert split_provider("/local-ai-qwen48/v1") == ("local-ai-qwen48", "/v1")
-    # a retired 6-bit model (an OpenCode config from before its retirement) reaches its successor
-    if "local-ai-qwen4ou" in RETIRED_TO:
-        assert split_provider("/local-ai-qwen4ou/v1/chat/completions") == ("local-ai-qwen4ou8", "/v1/chat/completions")
-        _rb = {"model": "local-ai-qwen4-35b-a3b-openuncensored"}
-        assert retired_rewrite(_rb) and _rb["model"] == BY_KEY["qwen4ou8"].model_id
-        _rb = {"model": "local-ai-qwen4/local-ai-qwen4-35b-a3b"}
-        assert retired_rewrite(_rb) and _rb["model"] == BY_KEY["qwen48"].model_id
-        _rb = {"model": BY_KEY["qwen48"].model_id}
-        assert not retired_rewrite(_rb) and not retired_rewrite({"model": "nope"})
-        assert "local-ai-qwen4" not in BY_PROVIDER and DEFAULT_KEY == "qwen48"
-    # Inkling and the two Gemmas (retired 2026-12-22) go to their class's default model
-    if "local-ai-gemma4u" in RETIRED_TO:
-        assert split_provider("/local-ai-gemma4u/v1/chat/completions") == ("local-ai-qwen4ou8", "/v1/chat/completions")
-        assert split_provider("/local-ai-inkling/v1/chat/completions") == ("local-ai-qwen48", "/v1/chat/completions")
-        for _old, _new in (("local-ai-gemma-4-31b", "qwen48"), ("local-ai-gemma4/local-ai-gemma-4-31b", "qwen48"),
-                           ("local-ai-gemma-4-26b-a4b-uncensored", "qwen4ou8"),
-                           ("local-ai-inkling/local-ai-inkling-2-mini-optimized-quality", "qwen48")):
-            _rb = {"model": _old}
-            assert retired_rewrite(_rb) and _rb["model"] == BY_KEY[_new].model_id, (_old, _rb)
-        assert not {"local-ai-inkling", "local-ai-gemma4", "local-ai-gemma4u"} & set(BY_PROVIDER)
+    assert split_provider("/local-ai-mistral5u/v1") == ("local-ai-mistral5u", "/v1")
+    # a retired model (an OpenCode config from before its retirement) reaches its successor, by
+    # provider path and by model id, under its name from before the rename and the one since
+    assert DEFAULT_KEY == "mistral5u"
+    for _p in (PREFIX, OLD_PREFIX):
+        for _prov, _mid, _new in (("qwen48", "qwen4-35b-a3b-8bit", "mistral5u"),
+                                  ("glimmer", "muse-glimmer-1.5-30b", "glimmerou"),
+                                  ("qwen4", "qwen4-35b-a3b", "mistral5u"),
+                                  ("qwen4ou", "qwen4-35b-a3b-openuncensored", "qwen4ou8"),
+                                  ("inkling", "inkling-2-mini-optimized-quality", "mistral5u"),
+                                  ("gemma4", "gemma-4-31b", "mistral5u"),
+                                  ("gemma4u", "gemma-4-26b-a4b-uncensored", "qwen4ou8")):
+            assert _p + _prov not in BY_PROVIDER and _p + _mid not in BY_MODEL_ID, _prov
+            assert split_provider(f"/{_p}{_prov}/v1/chat/completions") == (
+                BY_KEY[_new].provider, "/v1/chat/completions"), (_p, _prov)
+            for _name in (_p + _mid, f"{_p}{_prov}/{_p}{_mid}"):
+                _rb = {"model": _name}
+                assert retired_rewrite(_rb) and _rb["model"] == BY_KEY[_new].model_id, (_name, _rb)
+    for _s in SPECS:                       # a live model's name is never rewritten
+        assert not retired_rewrite({"model": _s.model_id}), _s.key
+    assert not retired_rewrite({"model": "nope"})
     # the rename (2026-12-22): every current model answers to its old provider and model id
     for _s in [x for x in SPECS if x.provider.startswith(PREFIX) and x.model_id.startswith(PREFIX)]:
         _old = "mtplx-" + _s.provider[len("local-ai-"):]
@@ -4628,7 +4632,6 @@ def _selftest(_args: argparse.Namespace) -> int:
         assert retired_rewrite(_rb) and _rb["model"] == _s.model_id, _rb
         _rb = {"model": f"{_old}/mtplx-" + _s.model_id[len("local-ai-"):]}
         assert retired_rewrite(_rb) and _rb["model"] == _s.model_id, _rb
-    assert split_provider("/local-ai-qwen4/v1/chat/completions") == (None, "/local-ai-qwen4/v1/chat/completions")
     _hm = http.client.HTTPMessage()
     _hm["X-Mtplx-Session-Id"] = "ses_old"; _hm["x-mtplx-quiet"] = "1"; _hm["x-local-ai-client"] = "new"
     _hm["x-mtplx-client"] = "old"
@@ -4697,16 +4700,16 @@ def _selftest(_args: argparse.Namespace) -> int:
 
     # LRU victim choice skips busy models and the head's own model
     r3 = Router(dry_run=True, adopt=False, max_queue=1)
-    for k, used_at in ((SMALL_TEST, 100.0), ("qwen4ou8", 200.0), ("qwen48", 300.0)):
+    for k, used_at in ((SMALL_TEST, 100.0), ("qwen4ou8", 200.0), ("mistral5u", 300.0)):
         s = r3.models[k]
         s.status = "ready"
         s.base_bytes = BY_KEY[k].base_bytes
         s.last_used = used_at                      # the small model is the least recently used
     r3.models["qwen4ou8"].active = 1
-    assert r3._victim(exclude="qwen48").spec.key == SMALL_TEST
+    assert r3._victim(exclude="mistral5u").spec.key == SMALL_TEST
     r3.models[SMALL_TEST].active = 1
-    assert r3._victim(exclude="qwen48") is None
-    r3.enqueue("qwen48", 1000, b"{}", "/v1/chat/completions", {},
+    assert r3._victim(exclude="mistral5u") is None
+    r3.enqueue("mistral5u", 1000, b"{}", "/v1/chat/completions", {},
                provider=ou.provider, model_id=ou.model_id)
     assert r3.queue_full()
 
@@ -4714,7 +4717,7 @@ def _selftest(_args: argparse.Namespace) -> int:
     # those), not background chat jobs or agent tasks another AI delegated
     rq = Router(dry_run=True, adopt=False)
     for meta in ({}, {"agent": "1"}, {"job": "j9", "jobclass": "background"}):
-        rq.enqueue("qwen48", 1000, b"{}", "/v1/chat/completions", {}, provider=ou.provider,
+        rq.enqueue("mistral5u", 1000, b"{}", "/v1/chat/completions", {}, provider=ou.provider,
                    model_id=ou.model_id, meta=meta)
     assert [q["chat"] for q in rq.status()["queue"]] == [True, False, False], rq.status()["queue"]
 
@@ -4722,24 +4725,24 @@ def _selftest(_args: argparse.Namespace) -> int:
     # background chat job policy)
     rb = Router(dry_run=True, adopt=False)
     assert rb.head_blockers() is None
-    for k in (SMALL_TEST, "qwen48"):
+    for k in (SMALL_TEST, "mistral5u"):
         rb.models[k].status = "ready"
         rb.models[k].base_bytes = BY_KEY[k].base_bytes
         rb.models[k].last_used = 1.0
     sp = ou
-    rb.enqueue("qwen48", 1000, b"{}", "/v1/chat/completions", {},
+    rb.enqueue("mistral5u", 1000, b"{}", "/v1/chat/completions", {},
                provider=sp.provider, model_id=sp.model_id)
-    rb.models["qwen48"].active = sp.parallel
+    rb.models["mistral5u"].active = sp.parallel
     hb = rb.head_blockers()
-    assert hb["kind"] == "slots" and hb["models"] == ["qwen48"], hb
-    rb.models["qwen48"].active = 0
+    assert hb["kind"] == "slots" and hb["models"] == ["mistral5u"], hb
+    rb.models["mistral5u"].active = 0
     rb._fits = lambda need: False                  # no room, and...
     rb.models[SMALL_TEST].active = 1                # ...the only other model is busy
     hb = rb.head_blockers()
     assert hb["kind"] == "memory" and hb["models"] == [SMALL_TEST], hb
     rb.models[SMALL_TEST].active = 0                # an idle model can be evicted
     assert rb.head_blockers()["kind"] == "ok"
-    rb.models["qwen48"].status = "starting"
+    rb.models["mistral5u"].status = "starting"
     assert rb.head_blockers()["kind"] == "loading"
 
     # an unfinished download is rejected before anything is evicted
@@ -4772,29 +4775,31 @@ def _selftest(_args: argparse.Namespace) -> int:
     mc = ModelClassStore(loader=lambda: {SMALL_TEST: "testing",
                                           "qwen4ou8": "restricted"})
     assert mc.class_of(SMALL_TEST) == "testing"
-    assert mc.class_of("qwen48") == "unrestricted"  # not in the mapping
+    assert mc.class_of("mistral5u") == "unrestricted"  # not in the mapping
     ks2 = KeyStore("mtr_admin", mc, loader=lambda: {
         "pat": {"hash": "", "classes": ["unrestricted"]},
         "sam": {"hash": "", "classes": ["unrestricted", "testing", "restricted"]},
-        "alice": {"hash": ""},  # default grant: unrestricted + testing
+        "alice": {"hash": ""},  # default grant: every class
+        "tess": {"hash": "", "classes": ["unrestricted", "testing"]},
     })
     # Written against the mock's classes dynamically so a new model conf
     # does not silently break the suite (only small-test/qwen4ou8 are
     # non-unrestricted in the mock mapping above).
     assert ks2.allowed_models("pat") == set(BY_KEY) - {SMALL_TEST, "qwen4ou8"}
     assert ks2.allowed_models("sam") == set(BY_KEY)
-    assert ks2.allowed_models("alice") == set(BY_KEY) - {"qwen4ou8"}
+    assert ks2.allowed_models("alice") == set(BY_KEY)
+    assert ks2.allowed_models("tess") == set(BY_KEY) - {"qwen4ou8"}
     assert ks2.allowed_models("admin") is None
     assert ks2.allowed_models("no-auth") is None
 
     # deprecated models: admin only, even if a key's grant names the class
-    mc3 = ModelClassStore(loader=lambda: {"qwen48": "deprecated", "qwen4ou8": "deprecated"})
+    mc3 = ModelClassStore(loader=lambda: {"mistral5u": "deprecated", "qwen4ou8": "deprecated"})
     ks3 = KeyStore("mtr_admin", mc3, loader=lambda: {
         "plain": {"hash": ""},
         "everything": {"hash": "", "classes": list(MODEL_CLASSES)},
     })
-    assert ks3.allowed_models("plain") == set(BY_KEY) - {"qwen48", "qwen4ou8"}
-    assert ks3.allowed_models("everything") == set(BY_KEY) - {"qwen48", "qwen4ou8"}
+    assert ks3.allowed_models("plain") == set(BY_KEY) - {"mistral5u", "qwen4ou8"}
+    assert ks3.allowed_models("everything") == set(BY_KEY) - {"mistral5u", "qwen4ou8"}
     assert ks3.allowed_models("admin") is None
 
     # `model set` changes one entry and keeps the rest, unknown ones included
@@ -4804,14 +4809,14 @@ def _selftest(_args: argparse.Namespace) -> int:
     with tempfile.TemporaryDirectory() as td:
         MODEL_CLASSES_FILE = Path(td) / "model-classes.json"
         MODEL_CLASSES_FILE.write_text(json.dumps({"models": {
-            "comfy": "restricted", "some-other-service": "restricted", "qwen48": "unrestricted"}}))
+            "comfy": "restricted", "some-other-service": "restricted", "mistral5u": "unrestricted"}}))
         try:
-            cmd_model(argparse.Namespace(action="set", key="qwen48", klass="testing"))
+            cmd_model(argparse.Namespace(action="set", key="mistral5u", klass="testing"))
             kept = json.loads(MODEL_CLASSES_FILE.read_text())["models"]
         finally:
             MODEL_CLASSES_FILE = real_classes_file
     assert kept == {"comfy": "restricted", "some-other-service": "restricted",
-                    "qwen48": "testing"}, kept
+                    "mistral5u": "testing"}, kept
 
     # usage logger: basic round-trip
     ul = UsageLogger()
@@ -4923,7 +4928,7 @@ def _selftest(_args: argparse.Namespace) -> int:
         {"type": "text", "text": "x"},
         {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}]}]}
     assert count_images(img) == 1 and count_images({"messages": []}) == 0
-    assert all(BY_KEY[k].vision for k in ("qwen48", "qwen4ou8"))
+    assert all(BY_KEY[k].vision for k in ("mistral5u", "qwen4ou8"))
     assert queue_notice_wanted({}) and queue_notice_wanted({"x-local-ai-quiet": "0"})
     assert not queue_notice_wanted({"x-local-ai-quiet": "1"})
     _n = ("[local-ai] Queued for local-ai-qwen4-35b-a3b-openuncensored (position 2 in queue). The model may "
@@ -4989,7 +4994,7 @@ def _selftest(_args: argparse.Namespace) -> int:
         c.close()
         return r.status, {k.lower(): v for k, v in r.getheaders()}
 
-    st, h = _req("OPTIONS", "/local-ai-qwen48/v1/chat/completions", CORS_ORIGINS[0])
+    st, h = _req("OPTIONS", "/local-ai-mistral5u/v1/chat/completions", CORS_ORIGINS[0])
     assert st == 204 and h.get("access-control-allow-origin") == CORS_ORIGINS[0], (st, h)
     assert "x-local-ai-resume" in h.get("access-control-allow-headers", ""), h
     st, h = _req("OPTIONS", "/v1/chat/completions", "https://evil.example")
@@ -5007,11 +5012,11 @@ def _selftest(_args: argparse.Namespace) -> int:
         r.read()
         c.close()
         return r.status
-    m = {"model": BY_KEY["qwen48"].model_id}
-    for _p in ("/admin/api/models/x/unload", "/local-ai-qwen48/v1/models/x/unload", "/v1/models/x/load",
-               "/api/hf/models", "/local-ai-qwen48/v1/systemone", "/local-ai-qwen48/admin/api/settings"):
+    m = {"model": BY_KEY["mistral5u"].model_id}
+    for _p in ("/admin/api/models/x/unload", "/local-ai-mistral5u/v1/models/x/unload", "/v1/models/x/load",
+               "/api/hf/models", "/local-ai-mistral5u/v1/systemone", "/local-ai-mistral5u/admin/api/settings"):
         assert _post(_p, m) == 404, _p
-    for _p in ("/admin/api/models", "/local-ai-qwen48/metrics", "/local-ai-qwen48/v1/models/x", "/api/status"):
+    for _p in ("/admin/api/models", "/local-ai-mistral5u/metrics", "/local-ai-mistral5u/v1/models/x", "/api/status"):
         assert _req("GET", _p, CORS_ORIGINS[0])[0] == 404, _p
     assert _post("/v1/chat/completions", {"model": "nope"}) == 400      # an inference path gets past the gate
     _srv.shutdown()
@@ -5115,8 +5120,8 @@ def _keys_selftest() -> int:
         ok(st == 200 and me["name"] == "Owner" and me["approver"], "the page learns it is an approver")
         st, ml = http("GET", "/v1/models", FRIEND)
         ids = [x["id"] for x in ml.get("data", [])]
-        ok(st == 200 and ids and http("GET", "/local-ai-qwen48/v1/models", FRIEND)[0] == 200
-           and http("GET", "/local-ai-qwen48/metrics", FRIEND)[0] == 404, "the model list still answers; engine pages do not")
+        ok(st == 200 and ids and http("GET", "/local-ai-mistral5u/v1/models", FRIEND)[0] == 200
+           and http("GET", "/local-ai-mistral5u/metrics", FRIEND)[0] == 404, "the model list still answers; engine pages do not")
         # usage behind a key, and each key sees only its own (audit R2); one line per request (R9)
         t0 = time.time()
         for seq, who, start in ((1, "Friend", t0 - 30), (1, "Owner", t0 - 20), (2, "Owner", t0 - 10)):

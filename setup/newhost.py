@@ -298,7 +298,7 @@ def build_items(plan: Plan) -> list:
                                                         for k in ("MTP_DRAFTER", "DFLASH_DRAFTER")} - {""})]
     packs += [f"{o}--{r}" for o, r in plan.unknown_links]
     items = [
-        Item("models", MT / "models", "chat", 310, only=packs),   # 5 chat models + 1 drafter, 2026-12-22
+        Item("models", MT / "models", "chat", 190, only=packs),   # 3 chat models + 1 drafter, 2026-12-26
         Item("comfyui", MT / "comfyui", "comfy", 586, split="ComfyUI/models", venvs=[".venv"],
              excludes=["/ComfyUI/output/", "/ComfyUI/input/", "/ComfyUI/temp/"]),
         Item("comfyui-kit-v3", MT / "comfyui-kit-v3", "comfy", 0.1, venvs=[".venv"],

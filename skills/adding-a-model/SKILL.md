@@ -37,9 +37,9 @@ every 10 minutes. Host shell: `omlx` and `brew` are not on the SSH PATH —
 
 Allocate the next free port above the media services. In use:
 8005 video service, 8009 3D service, 8012 qwen4ou8,
-8014 qwen48, 8017 glimmer, 8018 glimmerou, 8019 mistral5u, 8100 router, 8199 static site. Ports of removed models (8000-8002, 8004, 8007,
+8018 glimmerou, 8019 mistral5u, 8100 router, 8199 static site. Ports of removed models (8000-8002, 8004, 8007,
 8008 qwen4 and 8011 qwen4ou since 2026-12-14, 8010, 8013; 8003 inkling, 8015 gemma4u and 8016 gemma4
-since 2026-12-22) and of the retired image service (8006,
+since 2026-12-22; 8014 qwen48 and 8017 glimmer since 2026-12-26) and of the retired image service (8006,
 2026-12-19) are not reused, so old logs
 (`request-log-<port>.jsonl`) never mix two models. Next free: **8020+**.
 (`setup/newhost.py` starter confs also count up from 8013, skipping ports in use.)
@@ -318,12 +318,16 @@ model id in all three repos; `REVIEW_MODELS` in `local_ai_review.py`). Then:
 - `local-ai-host`: delete the conf (the Usage tab then leaves its history out: its log lines
   stay); drop it from `DISPLAY_NAMES` and
   `setup/model-classes.default.json`; fix any selftest that names it (they
-  use the made-up `small-test` model / qwen48 / qwen4ou8); README models table and its
+  use the made-up `small-test` model / mistral5u / qwen4ou8), and add its provider and model id to
+  `RETIRED_TO` in `local-ai-router.py` and `SUCCESSOR` in `local-ai-tasks-mcp.py`, the home base and
+  `chat.js`; README models table and its
   section. Router restart when idle (specs load at start).
 - Installers: drop it from lists 2-6 above, and add its provider to
   `RETIRED_PROVIDERS` in both installers. That list keeps old OpenCode configs
   readable (the base URL and key can still be found in an old provider entry)
-  and lets `--update` delete the stale entry. Release a new installer (step 10).
+  and lets `--update` delete the stale entry. Add it to `RETIRED` in the session plugin's
+  `resumable.js` (moves OpenCode sessions picked by hand onto it). If it was the default, also change
+  the closing "It starts on ..." line. Release a new installer (step 10).
 - Website: drop its `cast-i` card, its `usage.js` `MODELS` entry and its
   `app.css` colour (re-run the palette validator on the Usage tab's new stacking order),
   and its `learn.js` simulator entry.

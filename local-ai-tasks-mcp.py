@@ -90,9 +90,20 @@ SCOPE = "tasks"
 ACTIVE = ("queued", "running")
 JOB_ID_RE = re.compile(r"^chatjob_[A-Za-z0-9_-]{4,64}$")
 KEY_RE = re.compile(r"^mtr_[A-Za-z0-9_-]{8,128}$")
-# Default model: qwen48 (owner, 2026-12-14: "make qwen48 default"), else qwen4ou8. The 6-bit
-# packs were retired that day.
-PREFERRED = ("local-ai-qwen4-35b-a3b-8bit", "local-ai-qwen4-35b-a3b-openuncensored-8bit")
+# Default model: mistral5u (owner, 2026-12-26: "i want everyone to start using mistral"), else
+# qwen4ou8.
+PREFERRED = ("local-ai-mistral-5-nano-95b-a7b-openuncensored", "local-ai-qwen4-35b-a3b-openuncensored-8bit")
+# Retired chat models: what runs instead, as RETIRED_TO in local-ai-router.py (a selftest check
+# compares the two). Clients keep a tool list, a chat or a schedule that names one for long after.
+SUCCESSOR = {
+    "local-ai-qwen4-35b-a3b-8bit": "local-ai-mistral-5-nano-95b-a7b-openuncensored",             # 2026-12-26
+    "local-ai-muse-glimmer-1.5-30b": "local-ai-muse-glimmer-1.5-30b-openuncensored",             # 2026-12-26
+    "local-ai-qwen4-35b-a3b": "local-ai-mistral-5-nano-95b-a7b-openuncensored",
+    "local-ai-qwen4-35b-a3b-openuncensored": "local-ai-qwen4-35b-a3b-openuncensored-8bit",
+    "local-ai-inkling-2-mini-optimized-quality": "local-ai-mistral-5-nano-95b-a7b-openuncensored",
+    "local-ai-gemma-4-31b": "local-ai-mistral-5-nano-95b-a7b-openuncensored",
+    "local-ai-gemma-4-26b-a4b-uncensored": "local-ai-qwen4-35b-a3b-openuncensored-8bit",
+}
 DEFAULT_WAIT_S = 45        # under Codex's 60 s default tool timeout
 MAX_WAIT_S = 120
 PAGE_CHARS = 60_000        # ~15k tokens: under Claude Code's 25k-token tool output cap
@@ -383,9 +394,11 @@ class Keys:
 
 def current_id(model, ids: list):
     """A model id from before the rename (2026-12-23, mtplx-... -> local-ai-...) as its new name,
-    when the key may use that: older chat pages, home bases and MCP clients still send old ids."""
-    if isinstance(model, str) and model.startswith("mtplx-") and model not in ids:
-        new = "local-ai-" + model[len("mtplx-"):]
+    and a retired model's as its successor's, when the key may use that: older chat pages, home
+    bases and MCP clients still send old ids."""
+    if isinstance(model, str) and model not in ids:
+        new = "local-ai-" + model[len("mtplx-"):] if model.startswith("mtplx-") else model
+        new = new if new in ids else SUCCESSOR.get(new)
         if new in ids:
             return new
     return model
@@ -2383,6 +2396,20 @@ def selftest() -> None:  # noqa: C901 - one linear script
        "a model id from before the rename runs as its new name")
     text, err = tool(good, "delegate_task", {"task": "x", "model": "mtplx-qwen4-35b-a3b-openuncensored-8bit"})
     ok(err and "not available to your key" in text, "an old id the key may not use is still refused")
+    # a retired model's id (a client's old tool list, an older home base's schedule) runs its successor
+    ids3 = ["local-ai-mistral-5-nano-95b-a7b-openuncensored", "local-ai-qwen4-35b-a3b-openuncensored-8bit",
+            "local-ai-muse-glimmer-1.5-30b-openuncensored"]
+    ok(all(current_id(pre + old[len("local-ai-"):], ids3) == new for old, new in SUCCESSOR.items()
+           for pre in ("local-ai-", "mtplx-")) and current_id("local-ai-qwen4-35b-a3b-8bit", ids3[1:]) not in ids3
+       and all(current_id(i, ids3) == i for i in ids3) and default_model(ids3) == ids3[0],
+       "a retired model's id runs its successor, if the key may use that; mistral5u is the default")
+    here = Path(__file__).resolve().parent
+    rt = re.search(r"RETIRED_TO = \{.*?\n\}", (here / "local-ai-router.py").read_text(), re.S).group(0)
+    conf_id = {k: re.search(r'^MODEL_ID="([^"]+)"', (here / "model-config" / (k + ".conf")).read_text(), re.M).group(1)
+               for k in set(re.findall(r'"[^"]+": "([^"]+)"', rt))}
+    router_map = {"local-ai-" + a: conf_id[b] for a, b in re.findall(r'"([^"]+)": "([^"]+)"', rt)}
+    ok(all(router_map.get(a) == b for a, b in SUCCESSOR.items())
+       and len(SUCCESSOR) * 2 == len(router_map), "retired models: the same successors as the router's")
     text, err = tool(good, "delegate_task", {"task": "   "})
     ok(err and "`task` is required" in text, "empty task")
     text, err = tool(good, "delegate_task", {"task": "SLOW one", "wait_seconds": 0, "mode": "text"})

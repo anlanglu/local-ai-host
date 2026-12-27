@@ -68,8 +68,8 @@ and a voice description in Settings → Chat. It uses three plain HTTP routes, n
   memory lease ("studio") only for that step. Leases (GB): transcribe 7, speakers 8, speak 12, make_sound
   12, make_music 30, read_text 5, frames 7, interpolate 12 (the `STEPS` table; measured 2026-12-14, never
   lower one on a single measurement). Studio does not take the MLX generation lock.
-- `look_at_video` sends 8 frames (ffmpeg) and the transcript to qwen48 through the router with the
-  caller's key.
+- `look_at_video` sends 8 frames (ffmpeg) and the transcript to a chat model through the router with the
+  caller's key: one that is loaded if any is, else the default (mistral5u); they all read pictures.
 - Everything lives under `~/.local_ai/studio` on the host:
 
 | Path | What |

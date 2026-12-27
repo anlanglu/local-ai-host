@@ -168,9 +168,9 @@ def queued_lease():
 
 
 def chat():
-    """A chat that cannot fit beside the video's 92 GB: qwen48 needs ~69 GB."""
-    sp = R.BY_KEY["qwen48"]
-    return router.enqueue("qwen48", 1000, b"{}", "/v1/chat/completions", {},
+    """A chat that cannot fit beside the video's 92 GB: qwen4ou8 needs ~68 GB."""
+    sp = R.BY_KEY["qwen4ou8"]
+    return router.enqueue("qwen4ou8", 1000, b"{}", "/v1/chat/completions", {},
                           provider=sp.provider, model_id=sp.model_id)
 
 

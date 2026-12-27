@@ -29,15 +29,13 @@ ROUTER_URL = "http://127.0.0.1:8100"
 # halves, reading "HOTEL 42", a small yellow circle; benchmark/vision_check.py): qwen4ou8 on
 # 2026-12-06, qwen48 through the router on 2026-12-14, both Muse Glimmers and Mistral 5 Nano through
 # the router on 2026-12-22. (gemma4u and gemma4 also passed; both were retired 2026-12-22.)
-# qwen48 first: the default chat model since the 6-bit packs were retired (2026-12-14), so it is
-# usually already loaded; the others are used when one is the model loaded, or when asked for by
+# mistral5u first: the default chat model since 2026-12-26 (qwen48 and glimmer were retired that
+# day), so it is usually already loaded; the others are used when one is the model loaded, or when asked for by
 # name.
 REVIEW_MODELS = (
-    ("local-ai-qwen4-35b-a3b-8bit", 69.0),                  # qwen48 (the default chat model)
+    ("local-ai-mistral-5-nano-95b-a7b-openuncensored", 66.5),  # mistral5u (the default chat model)
     ("local-ai-qwen4-35b-a3b-openuncensored-8bit", 68.0),   # qwen4ou8
-    ("local-ai-muse-glimmer-1.5-30b", 67.5),                # glimmer (dense, bf16, 2026-12-22)
-    ("local-ai-muse-glimmer-1.5-30b-openuncensored", 67.5), # glimmerou
-    ("local-ai-mistral-5-nano-95b-a7b-openuncensored", 66.5),  # mistral5u (MoE, 2026-12-22)
+    ("local-ai-muse-glimmer-1.5-30b-openuncensored", 67.5), # glimmerou (dense, bf16, 2026-12-22)
 )
 REVIEW_MODEL_ALLOW = tuple(m for m, _ in REVIEW_MODELS)
 REVIEW_MODEL_DEFAULT = REVIEW_MODELS[0][0]   # when the router cannot be asked
