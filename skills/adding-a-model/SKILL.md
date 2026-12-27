@@ -184,8 +184,11 @@ failed command; give every command that can fail early an `|| ...`.
 
 - Specs load automatically from `model-config/*.conf` at import →
   **router restart is required** for a new conf.
-- Add `PROVIDER` to `DISPLAY_NAMES` (used by `/all_models` and the
-  dashboard).
+- Conf `DISPLAY_NAME`: what people see in the chat page, the app and OpenCode, **at most 20 characters**
+  (`DISPLAY_NAME_MAX`; the selftest checks), as `<model> <precision> OU` ("Qwen4 8-bit OU"; OU = OpenUncensored).
+  `FULL_NAME`: the full one, shown where there is room. Both are published by `/router/models`; the same short name goes
+  into both installers' lists and the website's `usage.js`, `learn.js`, `media.js` and its card.
+  `REASONING_EFFORTS` (and `REASONING_EFFORT` or `EFFORT_DEFAULT`): its thinking levels, for the effort pickers.
 - `generate_dashboard.py` needs nothing: it reads ports and providers from the
   confs, and counts any provider without a conf as "retired".
 - Selftest asserts are dynamic (`set(BY_KEY)`-derived) but still run it:
@@ -316,7 +319,7 @@ Check first that nothing depends on it (`git grep` the key, provider and
 model id in all three repos; `REVIEW_MODELS` in `local_ai_review.py`). Then:
 
 - `local-ai-host`: delete the conf (the Usage tab then leaves its history out: its log lines
-  stay); drop it from `DISPLAY_NAMES` and
+  stay); drop it from
   `setup/model-classes.default.json`; fix any selftest that names it (they
   use the made-up `small-test` model / mistral5u / qwen4ou8), and add its provider and model id to
   `RETIRED_TO` in `local-ai-router.py` and `SUCCESSOR` in `local-ai-tasks-mcp.py`, the home base and

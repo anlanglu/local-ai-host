@@ -211,6 +211,10 @@ class Spec:
     # The level a request that names none gets (conf REASONING_EFFORT, or EFFORT_DEFAULT where it is
     # the model's own and nothing needs writing). Published with efforts for the pickers.
     effort_default: str = ""
+    # What people see (conf DISPLAY_NAME, at most DISPLAY_NAME_MAX characters: a longer one is cut) and the full
+    # name for where there is room (FULL_NAME). The model id when the conf has none.
+    display: str = ""
+    full_name: str = ""
 
     @property
     def base_bytes(self) -> int:
@@ -252,6 +256,16 @@ SPEC_REQUIRED_KEYS = (
 )
 
 
+# Owner, 2026-12-26: "The mistral 5 model name is too long it fits poorly on mobile ... Keep a max character
+# limit for the display name". 20 fits beside the effort picker at the top of a chat on a phone.
+DISPLAY_NAME_MAX = 20
+
+
+def short_name(name: str) -> str:
+    name = " ".join(str(name).split())
+    return name if len(name) <= DISPLAY_NAME_MAX else name[:DISPLAY_NAME_MAX - 1].rstrip() + "\u2026"
+
+
 def load_specs(
     config_dir: Path = MODEL_CONFIG_DIR,
 ) -> tuple[Spec, ...]:
@@ -290,6 +304,8 @@ def load_specs(
             in ("yes", "true", "1", "on"),
             efforts=tuple(c.get("REASONING_EFFORTS", "").lower().split()),
             effort_default=(c.get("REASONING_EFFORT") or c.get("EFFORT_DEFAULT") or "").strip().lower(),
+            display=short_name(c.get("DISPLAY_NAME") or c["MODEL_ID"].split("-", 2)[-1]),
+            full_name=(c.get("FULL_NAME") or c.get("DISPLAY_NAME") or c["MODEL_ID"]).strip(),
         ))
     # Port order keeps the same catalogue order as the old hardcoded tuple.
     return tuple(sorted(specs, key=lambda s: s.port))
@@ -2305,21 +2321,16 @@ def models_payload(specs: list[Spec]) -> dict:
 
 
 # Public endpoint — no auth.  Returns every model keyed by its provider prefix
-# so the client installer can discover model IDs at install time.
-DISPLAY_NAMES: dict[str, str] = {
-    "local-ai-qwen4ou8":  "Qwen4 35B-A3B OpenUncensored 8-bit",
-    "local-ai-glimmerou": "Muse Glimmer 1.5 30B OpenUncensored",
-    "local-ai-mistral5u": "Mistral 5 Nano 95B-A7B OpenUncensored",
-}
-
-
+# so the client installer can discover model IDs at install time. The names are the
+# confs' (DISPLAY_NAME, FULL_NAME).
 def all_models_payload() -> dict:
     return {
         "providers": [
             {
                 "prefix": s.provider,
                 "id": s.model_id,
-                "display": DISPLAY_NAMES.get(s.provider, s.model_id),
+                "display": s.display or short_name(s.model_id),
+                "display_full": s.full_name or s.model_id,
                 "context_length": s.context,
                 "max_output_tokens": s.output,
                 "vision": s.vision,
@@ -4991,6 +5002,11 @@ def _selftest(_args: argparse.Namespace) -> int:
         _src = (MODEL_CONFIG_DIR / f"{SPECS[0].key}.conf").read_text()
         Path(_d, "efftest.conf").write_text(_src + '\nREASONING_EFFORTS="Low high"\n')
         assert load_specs(Path(_d))[0].efforts == ("low", "high")
+    # what people see: every live model has a short name of its own, within the limit
+    _names = [_s.display for _s in SPECS if _s.key != SMALL_TEST]
+    assert all(0 < len(n) <= DISPLAY_NAME_MAX and not n.endswith("\u2026") for n in _names) and len(set(_names)) == len(_names), _names
+    assert short_name("Mistral 5 Nano 95B-A7B OpenUncensored") == "Mistral 5 Nano 95B-\u2026" and short_name(" Qwen4  8-bit ") == "Qwen4 8-bit"
+    assert all(p["display_full"] and len(p["display"]) <= DISPLAY_NAME_MAX for p in all_models_payload()["providers"])
     # any word goes to the nearest level the model has, the stronger one on a tie
     for _w, _ls, _want in (("medium", ("low", "high", "max"), "high"), ("xhigh", ("low", "high", "max"), "max"),
                            ("none", ("low", "high", "max"), "low"), ("none", ("off", "low", "high", "xhigh"), "off"),
