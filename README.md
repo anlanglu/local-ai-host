@@ -819,6 +819,22 @@ bypass class gating. As of 2026-12-26 everything is restricted: `mistral5u`,
 before a retired model is removed. Run `./local-ai-router.sh model list` for the current
 assignment (the live `~/.local_ai/model-classes.json` is not in git).
 
+### Thinking effort
+
+Each model has its own levels, weakest first (conf `REASONING_EFFORTS`), and one it uses unasked
+(`REASONING_EFFORT`, or `EFFORT_DEFAULT` where that is the model's own): mistral5u low / **high** / max,
+qwen4ou8 off / low / **high** / xhigh, glimmerou low / medium / high / **xhigh**. `/router/models` publishes
+them as `efforts` and `effort_default`; the chat page and the app build their pickers from that, so a new
+model needs only its conf. A request says `reasoning_effort`; any other word goes to the nearest level
+(`nearest_effort`: medium on Mistral is high, max on Qwen is xhigh). An agent task takes `effort`
+(`POST /tasks/v1/agent/tasks`), which the gateway adds to its model calls (`with_effort`). Changing it
+in a long chat makes the model read the whole chat again once: the level sits at the start of the prompt.
+
+Measured on Mistral 2026-12-26 (a made-up account and meal log, the same tasks at each level): low made no
+mistake on look-ups and sums, but on the hardest one, a position just above its cut line (bid 0.78, cut 0.75),
+it sold what it should have kept 9 times in 20; high 0 in 20 (once in 3 earlier tries), max once in 19. So low
+for look-ups and check-ins, high or max for anything that acts for someone.
+
 ### Model daemons
 
 Every model daemon is started by one script; per-model settings live in

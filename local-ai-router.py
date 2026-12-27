@@ -208,6 +208,9 @@ class Spec:
     # chat template names, weakest first (Muse Glimmer always reasons; other values reach it as
     # unknown strengths). Empty = pass whatever the client sends. See effort_fix.
     efforts: tuple[str, ...] = ()
+    # The level a request that names none gets (conf REASONING_EFFORT, or EFFORT_DEFAULT where it is
+    # the model's own and nothing needs writing). Published with efforts for the pickers.
+    effort_default: str = ""
 
     @property
     def base_bytes(self) -> int:
@@ -286,6 +289,7 @@ def load_specs(
             fast_lane=c.get("FAST_LANE", "no").strip().lower()
             in ("yes", "true", "1", "on"),
             efforts=tuple(c.get("REASONING_EFFORTS", "").lower().split()),
+            effort_default=(c.get("REASONING_EFFORT") or c.get("EFFORT_DEFAULT") or "").strip().lower(),
         ))
     # Port order keeps the same catalogue order as the old hardcoded tuple.
     return tuple(sorted(specs, key=lambda s: s.port))
@@ -2192,15 +2196,27 @@ def resolve_key(body: dict, provider: str | None) -> str | None:
     return None
 
 
-EFFORT_WEAKEST = ("none", "off", "minimal", "min", "lowest", "disabled", "false")
-EFFORT_STRONGEST = ("max", "maximum", "highest", "extreme")
+# How hard each word asks a model to think. A model lists the ones it knows, weakest first (conf
+# REASONING_EFFORTS); any other goes to the nearest of those, the stronger one on a tie.
+EFFORT_RANK = {"none": 0, "off": 0, "disabled": 0, "false": 0, "minimal": 1, "min": 1, "lowest": 1, "low": 2,
+               "medium": 3, "moderate": 3, "high": 4, "xhigh": 5, "max": 6, "maximum": 6, "highest": 6,
+               "extreme": 6, "ultra": 6}
+
+
+def nearest_effort(word: object, efforts: tuple[str, ...]) -> str | None:
+    """The model's own effort level for a client's word; None for a word nobody knows."""
+    low = word.strip().lower() if isinstance(word, str) else "none" if word is False else ""
+    if low in efforts:
+        return low
+    if low not in EFFORT_RANK or not efforts:
+        return None
+    return min(efforts, key=lambda e: (abs(EFFORT_RANK.get(e, 4) - EFFORT_RANK[low]), -EFFORT_RANK.get(e, 4)))
 
 
 def effort_fix(body: dict, provider: str | None) -> bool:
-    """Fit a request's reasoning effort to what its model accepts (conf REASONING_EFFORTS).
-    "none"/"minimal" and the like become the weakest value (a model that always reasons cannot
-    skip it), "max" the strongest, anything else unknown is dropped (the model's default then
-    applies). Looks at reasoning_effort, chat_template_kwargs.reasoning_effort and
+    """Fit a request's reasoning effort to what its model accepts (conf REASONING_EFFORTS): the
+    nearest level the model has (nearest_effort); an unknown word is dropped (the model's default
+    then applies). Looks at reasoning_effort, chat_template_kwargs.reasoning_effort and
     reasoning.effort. True if it changed the body."""
     if not isinstance(body, dict):
         return False
@@ -2216,18 +2232,13 @@ def effort_fix(body: dict, provider: str | None) -> bool:
     for d, k in spots:
         if k not in d:
             continue
-        v = d[k]
-        low = v.strip().lower() if isinstance(v, str) else ""
-        if low in spec.efforts:
-            if v != low:
-                d[k], changed = low, True
+        want = nearest_effort(d[k], spec.efforts)
+        if want == d[k]:
             continue
-        if low in EFFORT_WEAKEST or v is False:
-            d[k] = spec.efforts[0]
-        elif low in EFFORT_STRONGEST:
-            d[k] = spec.efforts[-1]
-        else:
+        if want is None:
             del d[k]
+        else:
+            d[k] = want
         changed = True
     return changed
 
@@ -2313,6 +2324,9 @@ def all_models_payload() -> dict:
                 "max_output_tokens": s.output,
                 "vision": s.vision,
                 "fast_lane": s.fast_lane,
+                # how hard it can think, weakest first, and what it does unasked ([] = no choice)
+                "efforts": list(s.efforts),
+                "effort_default": s.effort_default if s.effort_default in s.efforts else "",
             }
             for s in SPECS
         ],
@@ -4977,6 +4991,21 @@ def _selftest(_args: argparse.Namespace) -> int:
         _src = (MODEL_CONFIG_DIR / f"{SPECS[0].key}.conf").read_text()
         Path(_d, "efftest.conf").write_text(_src + '\nREASONING_EFFORTS="Low high"\n')
         assert load_specs(Path(_d))[0].efforts == ("low", "high")
+    # any word goes to the nearest level the model has, the stronger one on a tie
+    for _w, _ls, _want in (("medium", ("low", "high", "max"), "high"), ("xhigh", ("low", "high", "max"), "max"),
+                           ("none", ("low", "high", "max"), "low"), ("none", ("off", "low", "high", "xhigh"), "off"),
+                           ("max", ("off", "low", "high", "xhigh"), "xhigh"), (False, ("off", "low"), "off"),
+                           ("minimal", ("off", "low", "high"), "low"), ("LOW ", ("low", "high"), "low"),
+                           ("0.5", ("low", "high"), None), (3, ("low", "high"), None), ("low", (), None)):
+        assert nearest_effort(_w, _ls) == _want, (_w, _ls, nearest_effort(_w, _ls))
+    # every live model publishes its levels and its default, for the pickers
+    _pub = {p["prefix"]: p for p in all_models_payload()["providers"]}
+    for _s in SPECS:
+        if _s.key == SMALL_TEST:
+            continue
+        _p = _pub[_s.provider]
+        assert len(_p["efforts"]) > 1 and _p["effort_default"] in _p["efforts"], (_s.key, _p)
+        assert [EFFORT_RANK[e] for e in _p["efforts"]] == sorted(EFFORT_RANK[e] for e in _p["efforts"]), _s.key
     if local_ai_chatjobs is not None:
         local_ai_chatjobs.selftest()
     # CORS: the website's origin passes the preflight and gets its header back; others don't

@@ -67,6 +67,8 @@ DFLASH_DRAFTER=
 #   DFLASH_DRAFT_QUANT  omlx only: yes|no, let oMLX quantize a bf16 draft model
 #                   to 4-bit at load (oMLX's default is yes); unset = default
 DFLASH_DRAFT_QUANT=
+#   REASONING_EFFORTS, EFFORT_DEFAULT  read by the router only: the levels the
+#                   model knows (weakest first) and its own default
 #   REASONING_EFFORT  omlx only: the chat template's reasoning_effort default
 #                   (Muse Glimmer: low|medium|high|xhigh; its template's own
 #                   default is xhigh); a request's reasoning_effort or

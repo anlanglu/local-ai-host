@@ -430,6 +430,21 @@ def _line(v, n: int) -> str:
     return re.sub(r"[\x00-\x1f\x7f]+", " ", str(v or "")).strip()[:n]
 
 
+EFFORT_RE = re.compile(r"^[a-z]{2,10}$")
+
+
+def with_effort(body: bytes, effort: str) -> bytes:
+    """A chat request with the effort its person picked for the task. OpenCode sends none itself; the
+    router fits the word to what the model knows (effort_fix there)."""
+    try:
+        v = json.loads(body)
+    except ValueError:
+        return body
+    if not isinstance(v, dict) or "messages" not in v or v.get("reasoning_effort"):
+        return body
+    return json.dumps(dict(v, reasoning_effort=effort), ensure_ascii=False).encode()
+
+
 def sched_conf(v) -> Optional[dict]:
     """The chat page's `schedules` (its home base's zone and schedules), cleaned, or None."""
     if not isinstance(v, dict):
@@ -687,6 +702,7 @@ class Task:
         self.connections: list = []     # ids of the caller's connected MCP servers
         self.conn_info: dict = {}       # id -> {"name", "access"}
         self.ro_tools: dict = {}        # id -> read-only tool names seen in tools/list
+        self.effort = ""                # how hard the model thinks (start), "" = the model's default
         self.sched: Optional[dict] = None   # the person's home base (sched_conf): schedules tools on
         self.sched_ops: list = []           # what the schedules tools recorded (see sched_call)
         self.sched_read: set = set()        # schedules whose whole task it has read, by lower-case name
@@ -891,7 +907,8 @@ class AgentRunner:
               provider: str, context_len: int, minutes: int, comfy: bool = False,
               inherit: Optional[list] = None, session: str = "",
               audience: str = "agent", connections: Optional[list] = None,
-              vision: bool = True, sched: Optional[dict] = None) -> Task:
+              vision: bool = True, sched: Optional[dict] = None,
+              effort: str = "") -> Task:
         why = self.available()
         if why:
             raise AgentError(503, "agent tasks are unavailable: " + why)
@@ -923,6 +940,7 @@ class AgentRunner:
             t.vision = bool(vision)
             t.session = session if SESSION_RE.match(session or "") else ""
             t.audience = "person" if audience == "person" else "agent"
+            t.effort = effort if isinstance(effort, str) and EFFORT_RE.match(effort) else ""
             # schedules only for a person in the web chat whose page names a home base
             t.sched = sched_conf(sched) if t.audience == "person" else None
             for c in connections or []:
@@ -1354,6 +1372,7 @@ class AgentRunner:
 
     def _meta_of(self, t: Task) -> dict:
         m = {"id": t.id, "owner": t.owner, "status": t.status, "model": t.model,
+             **({"effort": t.effort} if t.effort else {}),
              "created": t.created, "steps": t.steps, "tool_calls": len(t.tools),
              "tokens": t.tokens, "files": len(t.files), "pub": vault.pub_for(t.key) if t.key else None}
         if t.finished:
@@ -1793,6 +1812,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if n > 64 << 20:
             return self._plain(413, "request too large")
         body = self.rfile.read(n) if n > 0 else None
+        if t.effort and body and self.command == "POST":
+            body = with_effort(body, t.effort)
         headers = {"Authorization": "Bearer " + t.key,
                    "Content-Type": self.headers.get("Content-Type") or "application/json",
                    "Accept": self.headers.get("Accept") or "*/*",

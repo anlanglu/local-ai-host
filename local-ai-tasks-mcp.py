@@ -759,7 +759,8 @@ class Tools:
                                       audience=audience,
                                       connections=self.app.connect.connected(key, model),
                                       vision=cat.get("vision", True),
-                                      sched=args.get("schedules") if audience == "person" else None)
+                                      sched=args.get("schedules") if audience == "person" else None,
+                                      effort=str(args.get("effort") or "").strip().lower())
         except local_ai_agent.AgentError as exc:
             raise ToolError("The host did not start the agent task: " + exc.message, exc.status)
         log.info("agent task %s submitted by %s (%s, %s, %d files, %d inherited)", t.id, who(key),
@@ -1400,7 +1401,7 @@ class Handler(BaseHTTPRequestHandler):
     def _agent_api(self, query: str) -> None:
         """JSON API for timeshare-website chat.html (tools on). Same sign-in as /mcp:
         GET  /v1/agent/info                    can this key use agent mode / ComfyUI
-        POST /v1/agent/tasks                   start: task, model, files, inherit, session
+        POST /v1/agent/tasks                   start: task, model, effort, files, inherit, session
         GET  /v1/agent/tasks/<id>?wait=<s>     progress (status, steps, recent tool calls)
         GET  /v1/agent/tasks/<id>/result       answer, files, tool calls
         GET  /v1/agent/tasks/<id>/files/<path> one file
@@ -1442,7 +1443,9 @@ class Handler(BaseHTTPRequestHandler):
                                         "max_minutes": local_ai_agent.MAX_MINUTES,
                                         # the page may send `schedules` (its home base): the agent
                                         # gets the schedules tools (local_ai_agent.SCHED_RULES)
-                                        "schedules": True})
+                                        "schedules": True,
+                                        # ... and `effort`, how hard the model thinks (with_effort)
+                                        "effort": True})
             if rest == ["tasks"] and method == "POST":
                 try:
                     args = json.loads(self._body() or b"{}")
@@ -1978,6 +1981,7 @@ def selftest() -> None:  # noqa: C901 - one linear script
     jobs: dict = {}
     jlock = threading.Lock()
     seen: list = []
+    efforts_seen: list = []
     # the fake router says a person's chat is waiting; how long a model request waits in line, then is answered
     rstate = {"chat": False, "line": 0.0, "answer": 0.0}
     cstate = {"line": 0.0, "run": 0.0, "jobs": {}}      # the same for a ComfyUI job, and its jobs
@@ -2054,6 +2058,7 @@ def selftest() -> None:  # noqa: C901 - one linear script
             if self.path.endswith("/chat/completions"):      # the agent gateway, key swapped in
                 seen.append((owner, self.path, self.headers.get("x-local-ai-session-id", ""),
                              self.headers.get("x-local-ai-client", "")))
+                efforts_seen.append(body.get("reasoning_effort"))
                 said = {"choices": [{"message": {"content": "ROUTER SAW " + owner}}]}
                 if not rstate["line"] and not rstate["answer"]:
                     return self._j(200, said)
@@ -2659,7 +2664,7 @@ def selftest() -> None:  # noqa: C901 - one linear script
         ok(st == 200 and info["agent"] and info["comfy"] and "ComfyUI" in info["tools"],
            "web API: what agent mode offers this key")
         st, _, v = req("POST", "/tasks/v1/agent/tasks", {
-            "task": "web hello", "session": "conv-123",
+            "task": "web hello", "session": "conv-123", "effort": "Low",
             "files": [{"path": "attachments/a.txt", "content": "aGk=", "encoding": "base64"},
                       {"path": "memory/health-history.md", "content": "# Health: history\n- Dec 1 lunch\n"}]},
             headers=H)
@@ -2675,6 +2680,8 @@ def selftest() -> None:  # noqa: C901 - one linear script
            "web API: result with files, chat rules for a person")
         ok(seen[-1][2] == "conv-123" and seen[-1][3] == "tasks-web",
            "web API: model calls carry the conversation id (prefix cache)")
+        ok(efforts_seen[-1] == "low" and v.get("effort", "low") == "low",
+           "web API: model calls carry the effort the person picked: %s" % efforts_seen[-3:])
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
         conn.request("GET", f"/tasks/v1/agent/tasks/{rid}/files/pic.png", headers=H)
         r = conn.getresponse()
@@ -2691,7 +2698,7 @@ def selftest() -> None:  # noqa: C901 - one linear script
         ok(r.status == 200 and body_bytes == b"rice" and cd.isascii()
            and cd.endswith("; filename*=UTF-8''" + zh),
            "web API: download a file with a Chinese name: %s %s" % (r.status, cd))
-        st, _, v2 = req("POST", "/tasks/v1/agent/tasks", {"task": "follow up", "inherit": [rid]},
+        st, _, v2 = req("POST", "/tasks/v1/agent/tasks", {"task": "follow up", "inherit": [rid], "effort": "<b>"},
                         headers=H)
         for _ in range(30):
             st, _, v2 = req("GET", f"/tasks/v1/agent/tasks/{v2['id']}?wait=5", headers=H)
@@ -2699,6 +2706,7 @@ def selftest() -> None:  # noqa: C901 - one linear script
                 break
         st, _, res2 = req("GET", f"/tasks/v1/agent/tasks/{v2['id']}/result", headers=H)
         ok("INHERITED" in res2["answer"], "web API: a follow-up inherits the earlier files")
+        ok(efforts_seen[-1] is None, "web API: no effort (or not a word): the model's default")
         ok("MEMCOPY" in res["answer"] and "MEMCOPY" not in res2["answer"]
            and not any(f["path"].startswith("memory/") for f in res["files"] + res2["files"]),
            "web API: a note history copy is in the task's folder, never in its sealed result, and a follow-up doesn't get it")
