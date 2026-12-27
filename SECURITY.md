@@ -404,6 +404,21 @@ cancelled and discarded (nothing partial is stored); "stop" cancels at once.
 * **Not protected:** the same as for background chat jobs. Also, a token
   copied out of an app can start tasks as that person until it expires.
 
+## Home-base health snapshots (iOS app)
+
+The iOS app can upload one Apple Health snapshot per day at midnight to the person's own
+home base. It reads the previous calendar day's steps, active energy, eaten energy, newest
+weight and recent workouts. The home base keeps about a month per person, sealed with that
+person's key when the home base is shared. It does not keep a separate health database on
+the shared host.
+
+When a schedule runs, the home base includes the newest snapshot in the request's system
+context, labelled as a stored daily upload rather than a live reading. That context is sent
+to the host like any other scheduled-request input. HealthKit unavailable, unauthorized and
+error states are explicit; a failed read is not presented as a day of zero measurements.
+Background upload is best-effort: if the phone is offline or iOS defers the work, the app
+catches up on its next launch or foreground.
+
 ## Chat
 
 Ordinary (streaming) chat conversations live on **your** computer; the host receives them with each
