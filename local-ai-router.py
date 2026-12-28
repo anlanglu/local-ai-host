@@ -110,6 +110,7 @@ try:  # background chat jobs (local_ai_chatjobs.py); the router runs without the
 except Exception:  # noqa: BLE001
     local_ai_chatjobs = None
 import local_ai_keys  # key requests and key replacement (keys made in the person's browser)
+import local_ai_friends  # messages between people with a key (nothing of it without `cryptography`)
 # One launcher for every model; per-model settings live in model-config/.
 LAUNCHER = SCRIPTS / "local-ai-serve.sh"
 MODEL_CONFIG_DIR = SCRIPTS / "model-config"
@@ -2366,9 +2367,22 @@ def new_key() -> str:
 
 
 def connections_rekey(old_key: str, new_key: str, commit=None) -> dict:
-    """A key is being replaced: its connected MCP servers move to the new key (local_ai_connect)."""
+    """A key is being replaced: its connected MCP servers move to the new key (local_ai_connect), and
+    so do the messages from and to friends that still wait here (local_ai_friends)."""
     import local_ai_connect
-    return local_ai_connect.rekey(old_key, new_key, commit)
+    if Handler.friends is None:
+        return local_ai_connect.rekey(old_key, new_key, commit)
+    return local_ai_connect.rekey(old_key, new_key, lambda: Handler.friends.rekey(old_key, new_key, commit))
+
+
+def friends_service(folder: Path, store):
+    """Messages between friends, or None (without `cryptography`, or a file that can't be opened:
+    the router runs without them)."""
+    try:
+        return local_ai_friends.Friends(folder / "friends.db", store.names)
+    except Exception as e:  # noqa: BLE001
+        log.warning("messages between friends are OFF: %s", e)
+        return None
 
 
 def hash_key(key: str) -> str:
@@ -2545,6 +2559,7 @@ class Handler(BaseHTTPRequestHandler):
     max_body: int = 16 * 1024 * 1024
     chat_jobs = None            # local_ai_chatjobs.ChatJobs, set by cmd_serve
     keys = None                 # local_ai_keys.Keys (key requests, replacement), set by cmd_serve
+    friends = None              # local_ai_friends.Friends (messages between people), set by cmd_serve
 
     def log_message(self, fmt: str, *args) -> None:  # noqa: A003
         log.debug("%s - %s", self.address_string(), fmt % args)
@@ -2666,7 +2681,7 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         if self._retired_route(path):
             return
-        if self._keys_route("GET", path):
+        if self._keys_route("GET", path) or self._friends_route("GET", path):
             return
         if path in ("/health", "/router/health"):
             self._json(200, {"status": "ok"})
@@ -2740,7 +2755,7 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         if self._retired_route(path):
             return
-        if self._keys_route("DELETE", path):
+        if self._keys_route("DELETE", path) or self._friends_route("DELETE", path):
             return
         if not self._authorize():
             return
@@ -2867,6 +2882,58 @@ class Handler(BaseHTTPRequestHandler):
             self._error(500, "the host could not do that (%s)"
                         % type(e).__name__, "server_error")
             return True
+
+    # -- messages between friends (see local_ai_friends.py) ------------------------
+
+    def _friends_route(self, method: str, path: str) -> bool:
+        """/v1/friends[...]. True when answered. Nothing about it is logged but a failure's type."""
+        if path != "/v1/friends" and not path.startswith("/v1/friends/"):
+            return False
+        if self.friends is None:
+            self._error(503, "messages between friends are not enabled on this host", "unavailable")
+            return True
+        if not self._authorize():
+            return True
+
+        def body() -> dict:
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            if length > self.max_body:
+                raise local_ai_friends.FriendsError(413, "this message is too big", "payload_too_large")
+            try:
+                obj = json.loads(self.rfile.read(length) if length else b"{}")
+            except ValueError:
+                obj = None
+            if not isinstance(obj, dict):
+                raise local_ai_friends.FriendsError(400, "request body is not a JSON object")
+            return obj
+
+        try:
+            parts = [urllib.parse.unquote(x) for x in path.split("/")[3:] if x]
+            res = local_ai_friends.route(self.friends, method, parts,
+                                         urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query),
+                                         self.client_key, self._bearer(), body)
+        except local_ai_friends.FriendsError as e:
+            self._error(e.status, e.message, e.kind)
+            return True
+        except Exception as e:  # noqa: BLE001 — always an answer; the traceback could hold a text
+            log.error("friends: %s failed: %s", method, type(e).__name__)
+            self._error(500, "the host could not do that (%s)" % type(e).__name__, "server_error")
+            return True
+        if len(res) == 2:
+            self._json(*res)
+            return True
+        self.send_response(res[0])
+        for k, v in res[2].items():
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(res[1])))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(res[1])
+        self.close_connection = True
+        return True
 
     # -- background chat jobs (see local_ai_chatjobs.py) --------------------------
 
@@ -3075,7 +3142,7 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         if self._retired_route(path):
             return
-        if self._keys_route("POST", path):
+        if self._keys_route("POST", path) or self._friends_route("POST", path):
             return
         provider, backend = split_provider(path)
         if not self._authorize():
@@ -3796,6 +3863,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     admin = ensure_admin_key()
     Handler.key_store = KeyStore(admin)
     Handler.keys = local_ai_keys.Keys(KEYS_FILE, rekey=connections_rekey)
+    Handler.friends = friends_service(KEYS_FILE.parent, Handler.key_store)
     Handler.require_auth = not args.no_auth
     Handler.max_body = int(args.max_body_mb * 1024 * 1024)
 
@@ -5067,8 +5135,217 @@ def _selftest(_args: argparse.Namespace) -> int:
     _srv.shutdown()
 
     print(f"keys made in browsers: {_keys_selftest()} checks")
+    print(f"messages between friends: {_friends_selftest()} checks")
     print("selftest ok")
     return 0
+
+
+def _friends_selftest() -> int:
+    """Messages between friends over HTTP: the real Handler, KeyStore, keys and local_ai_friends."""
+    global KEYS_FILE
+    if not local_ai_friends.vault.AVAILABLE:
+        print("messages between friends: skipped (no cryptography package here)")
+        return 0
+    import base64
+    import http.client as _hc
+    import sqlite3
+    import tempfile
+    import local_ai_connect
+    tmp = Path(tempfile.mkdtemp(prefix="local-ai-friends-test-"))
+    saved = KEYS_FILE, local_ai_connect.STORE, local_ai_connect.KEYS_FILE, Handler.friends
+    KEYS_FILE = tmp / "router-keys.json"
+    local_ai_connect.STORE, local_ai_connect.KEYS_FILE = tmp / "connections", KEYS_FILE
+    ANN, BEN, CAT, ADMIN = (new_key() for _ in range(4))
+    save_keys({k: {"hash": hash_key(v)} for k, v in (("Ann", ANN), ("Ben", BEN), ("Cat", CAT))})
+    store = KeyStore(ADMIN)
+    Handler.friends = svc = friends_service(tmp, store)     # connections_rekey looks there
+    H = type("FriendsTestHandler", (Handler,), {
+        "require_auth": True, "key_store": store, "keys": local_ai_keys.Keys(KEYS_FILE, rekey=connections_rekey)})
+    srv = RouterHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    n = 0
+
+    def raw(method, path, key="", body=None):
+        c = _hc.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=40)
+        c.request(method, "/v1/friends" + path if path[:3] != "/v1" else path,
+                  body=json.dumps(body).encode() if body is not None else None,
+                  headers={"Content-Type": "application/json", **({"Authorization": "Bearer " + key} if key else {})})
+        r = c.getresponse()
+        got = r.status, r.read(), dict(r.getheaders())
+        c.close()
+        return got
+
+    def http(method, path, key="", body=None):
+        st, out, _ = raw(method, path, key, body)
+        return st, (json.loads(out) if out else {})
+
+    def ok(cond, what):
+        nonlocal n
+        assert cond, "friends: " + what
+        n += 1
+
+    def meet(a, b):
+        code = http("POST", "/links", a)[1]["code"]
+        return http("POST", "/links/accept", b, {"code": code})[1]["id"]
+
+    try:
+        ok(raw("GET", "")[0] == 401 and http("GET", "", ADMIN)[0] == 403, "a person's own key is needed")
+        st, me = http("GET", "", ANN)
+        ok(st == 200 and me["friends"] == [] and me["me"]["name"] == "Ann" and "Ben" not in json.dumps(me),
+           "a new person has no friends, and sees nobody's name")
+        # the link: one use, by someone else, only its hash kept
+        st, link = http("POST", "/links", ANN)
+        code = link["code"]
+        ok(st == 201 and code.startswith("mtf_") and code.encode() not in (tmp / "friends.db").read_bytes(),
+           "a friend link is made, and the host keeps only its hash")
+        ok(http("POST", "/links/look", BEN, {"code": code})[1] == {"name": "Ann", "you": False, "friend": None},
+           "whoever opens it sees whose it is")
+        ok(http("POST", "/links/accept", ANN, {"code": code})[0] == 400, "not by the one who made it")
+        st, f = http("POST", "/links/accept", BEN, {"code": code})
+        ann = f["id"]
+        ok(st == 200 and f["name"] == "Ann", "opening it connects the two")
+        ok(http("POST", "/links/accept", CAT, {"code": code})[0] == 404
+           and http("POST", "/links/look", CAT, {"code": code})[0] == 404, "it works once")
+        ok(http("POST", "/links/look", CAT, {"code": "mtf_" + "x" * 32})[0] == 404
+           and http("POST", "/links/look", CAT, {"code": 5})[0] == 404, "a made-up code finds nobody")
+        ben = http("GET", "", ANN)[1]["friends"][0]["id"]
+        ok(http("GET", "", ANN)[1]["friends"][0]["name"] == "Ben" and http("GET", "", CAT)[1]["friends"] == [],
+           "both have each other in their list, nobody else does")
+        l2 = http("POST", "/links", ANN)[1]
+        ok([x["id"] for x in http("GET", "/links", ANN)[1]["links"]] == [l2["id"]]
+           and http("DELETE", "/links/" + l2["id"], BEN)[0] == 404 and http("DELETE", "/links/" + l2["id"], ANN)[0] == 200
+           and http("POST", "/links/accept", CAT, {"code": l2["code"]})[0] == 404, "an unused link can be cancelled, by its maker")
+        svc.db.execute("UPDATE links SET exp = 1")
+        l3 = http("POST", "/links", ANN)[1]
+        svc.db.execute("UPDATE links SET exp = 1")
+        ok(http("POST", "/links/accept", CAT, {"code": l3["code"]})[0] == 404, "it expires")
+        # a message: text, parts of a chat, pictures
+        png = b"\x89PNG" + b"lunch" * 50
+        msg = {"id": "msg-0001", "text": "our lunch, café 午餐", "shared": [
+            {"role": "user", "content": "I had the salmon bowl", "at": 1798000000000, "junk": 1},
+            {"role": "assistant", "content": "Logged: 640 kcal", "model": "M"}],
+            "files": [{"name": "../lun/ch.png", "mime": "image/png", "data": base64.b64encode(png).decode(), "of": 0},
+                      {"name": "x.html", "mime": "text/html", "data": base64.b64encode(b"<script>").decode()}]}
+        c0 = http("GET", "", BEN)[1]
+        got: dict = {}
+        waiter = threading.Thread(target=lambda: got.update(http("GET", f"/messages?after={c0['cursor']}&rev={c0['rev']}&wait=20", BEN)[1]))
+        waiter.start()
+        time.sleep(0.3)
+        t0 = time.monotonic()
+        st, s1 = http("POST", f"/{ben}/messages", ANN, msg)
+        waiter.join(10)
+        ok(st == 201 and time.monotonic() - t0 < 5 and len(got.get("messages") or []) == 1, "a waiting device gets it at once")
+        m = got["messages"][0]
+        ok(m["text"] == msg["text"] and m["peer"] == ann and m["from"] == "them" and m["id"] == s1["id"]
+           and m["shared"][0] == {"role": "user", "content": "I had the salmon bowl", "at": 1798000000000}
+           and m["files"][0] == {"name": ".._lun_ch.png", "mime": "image/png", "size": len(png), "of": 0},
+           "with what was shared, and safe file names")
+        st, data, hd = raw("GET", f"/files/{m['id']}/0", BEN)
+        ok(st == 200 and data == png and hd["Content-Type"] == "image/png", "its picture opens")
+        st, data, hd = raw("GET", f"/files/{m['id']}/1", BEN)
+        ok(data == b"<script>" and hd["Content-Type"] == "application/octet-stream" and hd["Content-Disposition"] == "attachment"
+           and "sandbox" in hd["Content-Security-Policy"], "anything that isn't a picture is only a download")
+        ok(raw("GET", f"/files/{m['id']}/0", CAT)[0] == 404 and raw("GET", f"/files/{m['id']}/%C2%B2", BEN)[0] == 404
+           and raw("GET", f"/files/{m['id']}/9", BEN)[0] == 404, "not for anyone else")
+        ok(http("GET", "/messages?after=0", ANN)[1]["messages"][0]["from"] == "me", "the sender's other devices get it too")
+        ok(http("GET", "/messages?after=0", CAT)[1]["messages"] == [], "a third person gets nothing")
+        blob = b"".join(p.read_bytes() for p in tmp.glob("friends.db*"))
+        ok(b"salmon" not in blob and b"lunch" not in blob and "午餐".encode() not in blob, "nothing of it is readable on the host's disk")
+        st, again = http("POST", f"/{ben}/messages", ANN, msg)
+        ok(again.get("again") and again["id"] == s1["id"] and len(http("GET", "/messages?after=0", BEN)[1]["messages"]) == 1,
+           "sent twice (a lost answer), it arrives once")
+        # unread, and read on another device
+        f = http("GET", "", BEN)[1]["friends"][0]
+        ok(f["unread"] == 1 and f["last"]["from"] == "them" and f["last"]["shared"] and "lunch" in f["last"]["text"], "the list: unread, last words")
+        rev = http("GET", "", BEN)[1]["rev"]
+        ok(http("POST", f"/{ann}/read", BEN, {"at": m["at"]})[0] == 200 and http("GET", "", BEN)[1]["friends"][0]["unread"] == 0
+           and http("GET", f"/messages?after={got['cursor']}&rev={rev}&wait=5", BEN)[1]["rev"] != rev, "read: the other devices hear of it")
+        ok(http("GET", "", ANN)[1]["friends"][0]["unread"] == 0, "one's own message isn't unread")
+        ok(http("POST", f"/{ann}/read", BEN, {"at": 10 ** 15})[1]["read"] < 10 ** 14, "nothing is read ahead of time")
+        # who may write
+        ok(http("POST", f"/{ben}/messages", CAT, {"id": "hello-001", "text": "hi"})[0] == 404, "only friends can write")
+        for bad in ({"id": "x", "text": "a"}, {"id": "msg-0002"}, {"id": "msg-0002", "text": " "}, {"id": "msg-0002", "text": 5},
+                    {"id": "msg-0002", "shared": [{"role": "system", "content": "x"}]}, {"id": "msg-0002", "shared": "x"},
+                    {"id": "msg-0002", "files": [{"data": "!!"}]}, {"id": "msg-0002", "files": [{}] * 13}):
+            ok(http("POST", f"/{ben}/messages", ANN, bad)[0] == 400, "refused: " + json.dumps(bad)[:60])
+        ok(http("POST", f"/{ben}/messages", ANN, {"id": "msg-0002", "text": "x" * 20_001})[0] == 413, "too long")
+        # deleting my copy
+        s2 = http("POST", f"/{ann}/messages", BEN, {"id": "msg-0001", "text": "yum"})[1]
+        ok(s2["id"] != s1["id"] and s2["at"] > s1["at"], "the same id from someone else is another message")
+        cur = http("GET", "", BEN)[1]["cursor"]
+        ok(http("DELETE", "/messages/" + s1["id"], BEN)[0] == 200, "my copy can be deleted")
+        gone = http("GET", f"/messages?after={cur}", BEN)[1]["messages"]
+        ok([(g["id"], g.get("gone")) for g in gone] == [(s1["id"], True)] and raw("GET", f"/files/{s1['id']}/0", BEN)[0] == 404,
+           "my other devices hear of it, and the picture is gone")
+        ok(len([g for g in http("GET", "/messages?after=0", ANN)[1]["messages"] if not g.get("gone")]) == 2, "the friend keeps theirs")
+        ok(http("DELETE", "/messages/m_" + "0" * 32, BEN)[0] == 200 and http("DELETE", "/messages/x", BEN)[0] == 404,
+           "one the host has long forgotten can be deleted on the other devices")
+        # a replaced key: the same person, everything readable with the new key
+        ANN2 = new_key()
+        ok(http("POST", "/v1/keys/replace", ANN, {"key": ANN2})[0] == 200, "Ann replaces her key")
+        ok(http("GET", "", ANN)[0] == 401 and http("GET", "", ANN2)[1]["me"]["id"] == ann, "she is the same person")
+        ok([g["text"] for g in http("GET", "/messages?after=0", ANN2)[1]["messages"]] == [msg["text"], "yum"]
+           and raw("GET", f"/files/{s1['id']}/0", ANN2)[1] == png, "her messages and pictures open with the new key")
+        ok(http("POST", f"/{ann}/messages", BEN, {"id": "msg-0003", "text": "new key?"})[0] == 201
+           and http("GET", "/messages?after=0", ANN2)[1]["messages"][-1]["text"] == "new key?", "and new ones do")
+        # a renamed key is the same person; a new key that gets the old name is not
+        keys = load_keys()
+        keys["Benjamin"] = keys.pop("Ben")
+        BEN2 = new_key()
+        keys["Ben"] = {"hash": hash_key(BEN2)}
+        save_keys(keys)
+        store._mtime = None
+        ok(http("GET", "", BEN2)[1]["friends"] == [] and http("GET", "/messages?after=0", BEN2)[1]["messages"] == [],
+           "someone new under an old name starts empty")
+        ok(http("GET", "", BEN)[1]["me"] == {"id": ben, "name": "Benjamin"}
+           and http("GET", "", ANN2)[1]["friends"][0]["name"] == "Benjamin", "a renamed friend is still the friend")
+        # a key that is gone
+        keys = load_keys()
+        keys["Benjamin"]["disabled"] = True
+        save_keys(keys)
+        store._mtime = None
+        ok(http("POST", f"/{ben}/messages", ANN2, {"id": "msg-0004", "text": "there?"})[0] == 410
+           and http("GET", "", ANN2)[1]["friends"][0].get("gone"), "nobody writes to a key that's switched off")
+        keys["Benjamin"].pop("disabled")
+        save_keys(keys)
+        store._mtime = None
+        # the limits, and 30 days
+        cat = meet(ANN2, CAT) and next(x["id"] for x in http("GET", "", ANN2)[1]["friends"] if x["name"] == "Cat")
+        local_ai_friends.RATE, keep = 3, local_ai_friends.RATE
+        try:
+            sts = [http("POST", f"/{cat}/messages", ANN2, {"id": "flood-%03d" % i, "text": "x"})[0] for i in range(4)]
+        finally:
+            local_ai_friends.RATE = keep
+        ok(sts[-1] == 429 and 201 in sts, "a flood is stopped")
+        svc.db.execute("UPDATE msgs SET at = at - ? WHERE id = ?", (31 * 86400 * 1000, s1["id"]))
+        svc.sweep(force=True)
+        ok(s1["id"] not in [g["id"] for g in http("GET", "/messages?after=0", ANN2)[1]["messages"]]
+           and svc.db.execute("SELECT count(*) FROM files").fetchone()[0] == 0, "after 30 days it is gone, its files too")
+        # ending it
+        ok(http("DELETE", "/" + ben, ANN2)[0] == 200 and len(http("GET", "", ANN2)[1]["friends"]) == 1
+           and [x["id"] for x in http("GET", "", ANN2)[1]["removed"]] == [ben]
+           and http("POST", f"/{ben}/messages", ANN2, {"id": "msg-0008", "text": "x"})[0] == 404
+           and http("GET", "", BEN)[1]["friends"][0]["gone"] and http("POST", f"/{ann}/messages", BEN, {"id": "msg-0009", "text": "x"})[0] == 404,
+           "ending it ends it for both, and the remover's devices are told")
+        ok([g["text"] for g in http("GET", "/messages?after=0", BEN)[1]["messages"] if not g.get("gone")] == ["yum", "new key?"],
+           "the other keeps what they had")
+        ok(meet(BEN, ANN2) == ben and http("POST", f"/{ann}/messages", BEN, {"id": "msg-0010", "text": "back"})[0] == 201
+           and http("GET", "", ANN2)[1]["removed"] == [] and http("GET", "", ANN2)[1]["friends"][0]["last"]["text"] == "back",
+           "a new link connects them again")
+        ok(http("DELETE", "/" + ann, BEN)[0] == 200 and http("DELETE", "/" + ben, ANN2)[0] == 200
+           and http("DELETE", "/" + ben, ANN2)[0] == 404 and http("GET", "", BEN)[1]["friends"] == [], "both can remove it")
+        ok((os.stat(tmp / "friends.db").st_mode & 0o777) == 0o600, "the file is the host's own")
+        db = sqlite3.connect(str(tmp / "friends.db"))
+        ok(db.execute("PRAGMA integrity_check").fetchone()[0] == "ok", "the database is sound")
+        db.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        svc.db.close()
+        KEYS_FILE, local_ai_connect.STORE, local_ai_connect.KEYS_FILE, Handler.friends = saved
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
+    return n
 
 
 def _keys_selftest() -> int:
