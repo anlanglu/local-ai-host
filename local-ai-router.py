@@ -5283,8 +5283,9 @@ def _friends_selftest() -> int:
         # a replaced key: the same person, everything readable with the new key
         ANN2 = new_key()
         ok(http("POST", "/v1/keys/replace", ANN, {"key": ANN2})[0] == 200, "Ann replaces her key")
+        ok(http("POST", f"/{ann}/messages", BEN, {"id": "msg-0005", "text": "between"})[0] == 201, "written before she used the new one")
         ok(http("GET", "", ANN)[0] == 401 and http("GET", "", ANN2)[1]["me"]["id"] == ann, "she is the same person")
-        ok([g["text"] for g in http("GET", "/messages?after=0", ANN2)[1]["messages"]] == [msg["text"], "yum"]
+        ok([g["text"] for g in http("GET", "/messages?after=0", ANN2)[1]["messages"]] == [msg["text"], "yum", "between"]
            and raw("GET", f"/files/{s1['id']}/0", ANN2)[1] == png, "her messages and pictures open with the new key")
         ok(http("POST", f"/{ann}/messages", BEN, {"id": "msg-0003", "text": "new key?"})[0] == 201
            and http("GET", "/messages?after=0", ANN2)[1]["messages"][-1]["text"] == "new key?", "and new ones do")
@@ -5317,6 +5318,13 @@ def _friends_selftest() -> int:
         finally:
             local_ai_friends.RATE = keep
         ok(sts[-1] == 429 and 201 in sts, "a flood is stopped")
+        svc.sent.clear()
+        local_ai_friends.PAIR_BYTES, keep = 2000, local_ai_friends.PAIR_BYTES
+        try:
+            sts = [http("POST", f"/{cat}/messages", ANN2, {"id": "large-%03d" % i, "text": "x" * 1200})[0] for i in range(2)]
+        finally:
+            local_ai_friends.PAIR_BYTES = keep
+        ok(sts == [201, 507], "one friend can't fill the other's mailbox")
         svc.db.execute("UPDATE msgs SET at = at - ? WHERE id = ?", (31 * 86400 * 1000, s1["id"]))
         svc.sweep(force=True)
         ok(s1["id"] not in [g["id"] for g in http("GET", "/messages?after=0", ANN2)[1]["messages"]]
@@ -5327,7 +5335,7 @@ def _friends_selftest() -> int:
            and http("POST", f"/{ben}/messages", ANN2, {"id": "msg-0008", "text": "x"})[0] == 404
            and http("GET", "", BEN)[1]["friends"][0]["gone"] and http("POST", f"/{ann}/messages", BEN, {"id": "msg-0009", "text": "x"})[0] == 404,
            "ending it ends it for both, and the remover's devices are told")
-        ok([g["text"] for g in http("GET", "/messages?after=0", BEN)[1]["messages"] if not g.get("gone")] == ["yum", "new key?"],
+        ok([g["text"] for g in http("GET", "/messages?after=0", BEN)[1]["messages"] if not g.get("gone")] == ["yum", "between", "new key?"],
            "the other keeps what they had")
         ok(meet(BEN, ANN2) == ben and http("POST", f"/{ann}/messages", BEN, {"id": "msg-0010", "text": "back"})[0] == 201
            and http("GET", "", ANN2)[1]["removed"] == [] and http("GET", "", ANN2)[1]["friends"][0]["last"]["text"] == "back",

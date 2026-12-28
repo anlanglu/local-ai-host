@@ -1052,6 +1052,22 @@ Details that matter:
 
 Current users: *(see `local-ai-router.sh key list` on the host)*
 
+### Messages between friends
+
+`local_ai_friends.py`, `/v1/friends` in the router (2026-12-28; what is stored and for how long: `SECURITY.md`). People with a
+key write to each other from the chat page and the iPhone app. The host passes messages on (SQLite `~/.local_ai/friends.db`,
+one copy sealed to each person's key, 30 days); home bases and browsers keep them.
+
+- A **person** is a key's entry under an id of its own (`f_...`): it follows a replaced key (`Keys.replace` calls `Friends.rekey`
+  through `connections_rekey`) and a renamed one (same hash). A new key that gets an old name is someone new.
+- One counter numbers every change (`seq` of a message or a deletion, `rev` of someone's list). Devices ask
+  `GET /v1/friends/messages?after=<seq>&rev=<rev>&wait=25` and are answered at once when there is something. `epoch` names the
+  file: when it changes (a new host), devices start over from 0.
+- The sender makes a message's id, so sending again after a lost answer never doubles it.
+- Without the `cryptography` package the routes answer 503 and the apps show nothing of it.
+- Tests: `local-ai-router.sh selftest` ("messages between friends"); browsers, a real home base and a real router together:
+  `testkit/friends/run.sh`.
+
 ### Usage tracking
 
 The router records every request to `~/.local_ai/logs/usage.jsonl` (append-only

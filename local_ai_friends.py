@@ -53,6 +53,7 @@ SHARED_CHARS = 400_000                  # all of them together
 FILES_MAX = 12
 FILES_BYTES = 11 * 1024 * 1024          # one message's files (the router takes 16 MB of JSON)
 MAILBOX_BYTES = 1024 ** 3               # one person's copies, everything of 30 days
+PAIR_BYTES = 400 * 1024 ** 2            # of those, what one friend may have put there
 RATE, RATE_S = 60, 600                  # messages one person may send, in this many seconds
 WAIT_MAX = 25
 WAITERS = 16                            # of one person's devices waiting at once; more are answered at once
@@ -355,6 +356,9 @@ class Friends:
                                        % (who, KEEP_DAYS), "mailbox_full")
                 if self.one("SELECT pub FROM people WHERE pid = ?", p)[0] != pubs[p]:
                     raise FriendsError(409, "a key was just replaced: send it again", "conflict")
+            if (self.one("SELECT sum(size) FROM msgs WHERE pid = ? AND peer = ? AND mine = 0", other, pid)[0] or 0) + size > PAIR_BYTES:
+                raise FriendsError(507, "you sent %s a lot in the last %d days: the host has no more room for it" % (self.name_of(other), KEEP_DAYS),
+                                   "mailbox_full")
             last = self.one("SELECT max(at) FROM msgs WHERE (pid = ? AND peer = ?) OR (pid = ? AND peer = ?)",
                             pid, other, other, pid)[0] or 0
             at = max(int(t * 1000), last + 1)
