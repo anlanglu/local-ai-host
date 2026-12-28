@@ -110,7 +110,7 @@ try:  # background chat jobs (local_ai_chatjobs.py); the router runs without the
 except Exception:  # noqa: BLE001
     local_ai_chatjobs = None
 import local_ai_keys  # key requests and key replacement (keys made in the person's browser)
-import local_ai_friends  # messages between people with a key (nothing of it without `cryptography`)
+import local_ai_friends  # messages between people with a key (locked by their devices; this host can't open them)
 # One launcher for every model; per-model settings live in model-config/.
 LAUNCHER = SCRIPTS / "local-ai-serve.sh"
 MODEL_CONFIG_DIR = SCRIPTS / "model-config"
@@ -2368,7 +2368,7 @@ def new_key() -> str:
 
 def connections_rekey(old_key: str, new_key: str, commit=None) -> dict:
     """A key is being replaced: its connected MCP servers move to the new key (local_ai_connect), and
-    so do the messages from and to friends that still wait here (local_ai_friends)."""
+    its owner stays the same person to their friends (local_ai_friends)."""
     import local_ai_connect
     if Handler.friends is None:
         return local_ai_connect.rekey(old_key, new_key, commit)
@@ -2376,8 +2376,7 @@ def connections_rekey(old_key: str, new_key: str, commit=None) -> dict:
 
 
 def friends_service(folder: Path, store):
-    """Messages between friends, or None (without `cryptography`, or a file that can't be opened:
-    the router runs without them)."""
+    """Messages between friends, or None (a file that can't be opened: the router runs without them)."""
     try:
         return local_ai_friends.Friends(folder / "friends.db", store.names)
     except Exception as e:  # noqa: BLE001
@@ -5141,11 +5140,9 @@ def _selftest(_args: argparse.Namespace) -> int:
 
 
 def _friends_selftest() -> int:
-    """Messages between friends over HTTP: the real Handler, KeyStore, keys and local_ai_friends."""
+    """Messages between friends over HTTP: the real Handler, KeyStore, keys and local_ai_friends. The locks are
+    made up here (the host can't tell): testkit/friends/run.sh checks the real ones between two browsers."""
     global KEYS_FILE
-    if not local_ai_friends.vault.AVAILABLE:
-        print("messages between friends: skipped (no cryptography package here)")
-        return 0
     import base64
     import http.client as _hc
     import sqlite3
@@ -5184,111 +5181,153 @@ def _friends_selftest() -> int:
         assert cond, "friends: " + what
         n += 1
 
-    def meet(a, b):
-        code = http("POST", "/links", a)[1]["code"]
-        return http("POST", "/links/accept", b, {"code": code})[1]["id"]
+    def b64(b):
+        return base64.b64encode(b).decode()
+
+    def box(what):                      # as a device locks it, but readable for this test
+        return b64(b"nonce-nonce-" + what + b"-tag-tag-tag-tag")
+    pubs = {"Ann": "a1" * 32, "Ben": "b2" * 32, "Cat": "c3" * 32}
+    names = {ANN: "Ann", BEN: "Ben", CAT: "Cat"}
+
+    def link(key, who, **more):
+        look = secrets.token_hex(32)
+        return look, http("POST", "/links", key, dict({"look": look, "pub": pubs[who], "mac": "11" * 32, "keep": box(who.encode() + b" keeps")}, **more))
+
+    def accept(key, who, look, **more):
+        return http("POST", "/links/accept", key, dict({"look": look, "pub": pubs[who], "mac": "22" * 32, "keep": box(who.encode() + b" keeps")}, **more))
+
+    def msg(cid, a, b, what=b"box", files=()):
+        return {"id": cid, "bond": local_ai_friends.bond_id(pubs[a], pubs[b]), "box": box(what), "files": [box(x) for x in files]}
+
+    def news(key, after=0):
+        return http("GET", "/messages?after=%d" % after, key)[1]["messages"]
 
     try:
         ok(raw("GET", "")[0] == 401 and http("GET", "", ADMIN)[0] == 403, "a person's own key is needed")
         st, me = http("GET", "", ANN)
-        ok(st == 200 and me["friends"] == [] and me["me"]["name"] == "Ann" and "Ben" not in json.dumps(me),
+        ok(st == 200 and me["friends"] == [] and me["me"]["name"] == "Ann" and me["me"]["pub"] is None and "Ben" not in json.dumps(me),
            "a new person has no friends, and sees nobody's name")
-        # the link: one use, by someone else, only its hash kept
-        st, link = http("POST", "/links", ANN)
-        code = link["code"]
-        ok(st == 201 and code.startswith("mtf_") and code.encode() not in (tmp / "friends.db").read_bytes(),
-           "a friend link is made, and the host keeps only its hash")
-        ok(http("POST", "/links/look", BEN, {"code": code})[1] == {"name": "Ann", "you": False, "friend": None},
-           "whoever opens it sees whose it is")
-        ok(http("POST", "/links/accept", ANN, {"code": code})[0] == 400, "not by the one who made it")
-        st, f = http("POST", "/links/accept", BEN, {"code": code})
-        ann = f["id"]
-        ok(st == 200 and f["name"] == "Ann", "opening it connects the two")
-        ok(http("POST", "/links/accept", CAT, {"code": code})[0] == 404
-           and http("POST", "/links/look", CAT, {"code": code})[0] == 404, "it works once")
-        ok(http("POST", "/links/look", CAT, {"code": "mtf_" + "x" * 32})[0] == 404
-           and http("POST", "/links/look", CAT, {"code": 5})[0] == 404, "a made-up code finds nobody")
-        ben = http("GET", "", ANN)[1]["friends"][0]["id"]
-        ok(http("GET", "", ANN)[1]["friends"][0]["name"] == "Ben" and http("GET", "", CAT)[1]["friends"] == [],
-           "both have each other in their list, nobody else does")
-        l2 = http("POST", "/links", ANN)[1]
+        # the public half of a person's secret: from their first device, and it stays
+        ok(link(ANN, "Ann")[1][0] == 409, "no link before a device has set itself up")
+        ok(http("POST", "/me", ANN, {"pub": "zz"})[0] == 400 and http("POST", "/me", ANN, {"pub": pubs["Ann"].upper()})[0] == 400, "a public key looks like one")
+        for k, v in names.items():
+            http("POST", "/me", k, {"pub": pubs[v]})
+        ok(http("GET", "", ANN)[1]["me"]["pub"] == pubs["Ann"] and http("POST", "/me", ANN, {"pub": pubs["Ann"]})[0] == 200, "it is kept")
+        ok(http("POST", "/me", ANN, {"pub": "dd" * 32})[0] == 409 and http("POST", "/me", ANN, {"pub": "dd" * 32, "start_over": "yes"})[0] == 409
+           and http("GET", "", ANN)[1]["me"]["pub"] == pubs["Ann"], "another device can't put its own in its place")
+        # the link: one use, by someone else; the host never gets the code
+        look, (st, l1) = link(ANN, "Ann")
+        ok(st == 201 and "code" not in l1 and look.encode() not in (tmp / "friends.db").read_bytes(), "a friend link is made, and the host keeps only a hash of what finds it")
+        ok(link(ANN, "Ann", look=look)[1][0] == 409 and link(ANN, "Ann", pub=pubs["Ben"])[1][0] == 409, "not the same one twice, nor with someone else's public key")
+        for bad in ({"look": "x"}, {"mac": 5}, {"keep": "??"}, {"keep": b64(b"short")}):
+            ok(link(ANN, "Ann", **bad)[1][0] == 400, "a link is refused: " + json.dumps(bad))
+        st, v = http("POST", "/links/look", BEN, {"look": look})
+        ann = v["id"]
+        ok(st == 200 and v == {"id": ann, "name": "Ann", "pub": pubs["Ann"], "mac": "11" * 32, "you": False, "friend": None}, "whoever opens it gets what proves whose it is")
+        ok(accept(ANN, "Ann", look)[0] == 400, "not by the one who made it")
+        ok(accept(BEN, "Ann", look)[0] == 409, "only with one's own public key")
+        st, f = accept(BEN, "Ben", look)
+        ok(st == 200 and f["id"] == ann and f["name"] == "Ann", "opening it connects the two")
+        ok(accept(CAT, "Cat", look)[0] == 404 and http("POST", "/links/look", CAT, {"look": look})[0] == 404, "it works once")
+        ok(http("POST", "/links/look", CAT, {"look": "0" * 64})[0] == 404 and http("POST", "/links/look", CAT, {"look": 5})[0] == 404, "a made-up code finds nobody")
+        fa, fb = http("GET", "", ANN)[1]["friends"][0], http("GET", "", BEN)[1]["friends"][0]
+        ben = fa["id"]
+        ok(fa["name"] == "Ben" and fb["name"] == "Ann" and http("GET", "", CAT)[1]["friends"] == [], "both have each other in their list, nobody else does")
+        ok([{k: x[k] for k in ("role", "mine", "pub", "name", "mac", "keep")} for x in fa["bonds"] + fb["bonds"]] == [
+            {"role": "maker", "mine": pubs["Ann"], "pub": pubs["Ben"], "name": "Ben", "mac": "22" * 32, "keep": box(b"Ann keeps")},
+            {"role": "taker", "mine": pubs["Ben"], "pub": pubs["Ann"], "name": "Ann", "mac": "11" * 32, "keep": box(b"Ben keeps")}],
+           "each side gets the other's proof and its own copy of the code")
+        l2look, (_, l2) = link(ANN, "Ann")
         ok([x["id"] for x in http("GET", "/links", ANN)[1]["links"]] == [l2["id"]]
            and http("DELETE", "/links/" + l2["id"], BEN)[0] == 404 and http("DELETE", "/links/" + l2["id"], ANN)[0] == 200
-           and http("POST", "/links/accept", CAT, {"code": l2["code"]})[0] == 404, "an unused link can be cancelled, by its maker")
+           and accept(CAT, "Cat", l2look)[0] == 404, "an unused link can be cancelled, by its maker")
+        l3 = link(ANN, "Ann")[0]
         svc.db.execute("UPDATE links SET exp = 1")
-        l3 = http("POST", "/links", ANN)[1]
-        svc.db.execute("UPDATE links SET exp = 1")
-        ok(http("POST", "/links/accept", CAT, {"code": l3["code"]})[0] == 404, "it expires")
-        # a message: text, parts of a chat, pictures
-        png = b"\x89PNG" + b"lunch" * 50
-        msg = {"id": "msg-0001", "text": "our lunch, café 午餐", "shared": [
-            {"role": "user", "content": "I had the salmon bowl", "at": 1798000000000, "junk": 1},
-            {"role": "assistant", "content": "Logged: 640 kcal", "model": "M"}],
-            "files": [{"name": "../lun/ch.png", "mime": "image/png", "data": base64.b64encode(png).decode(), "of": 0},
-                      {"name": "x.html", "mime": "text/html", "data": base64.b64encode(b"<script>").decode()}]}
+        ok(accept(CAT, "Cat", l3)[0] == 404, "it expires")
+        # a message: a box and its files, passed on as they are
         c0 = http("GET", "", BEN)[1]
         got: dict = {}
         waiter = threading.Thread(target=lambda: got.update(http("GET", f"/messages?after={c0['cursor']}&rev={c0['rev']}&wait=20", BEN)[1]))
         waiter.start()
         time.sleep(0.3)
         t0 = time.monotonic()
-        st, s1 = http("POST", f"/{ben}/messages", ANN, msg)
+        st, s1 = http("POST", f"/{ben}/messages", ANN, msg("msg-0001", "Ann", "Ben", b"lunch", [b"a picture", b"another one"]))
         waiter.join(10)
         ok(st == 201 and time.monotonic() - t0 < 5 and len(got.get("messages") or []) == 1, "a waiting device gets it at once")
         m = got["messages"][0]
-        ok(m["text"] == msg["text"] and m["peer"] == ann and m["from"] == "them" and m["id"] == s1["id"]
-           and m["shared"][0] == {"role": "user", "content": "I had the salmon bowl", "at": 1798000000000}
-           and m["files"][0] == {"name": ".._lun_ch.png", "mime": "image/png", "size": len(png), "of": 0},
-           "with what was shared, and safe file names")
-        st, data, hd = raw("GET", f"/files/{m['id']}/0", BEN)
-        ok(st == 200 and data == png and hd["Content-Type"] == "image/png", "its picture opens")
+        ok({k: m[k] for k in ("id", "peer", "from", "bond", "box", "files")} == {"id": s1["id"], "peer": ann, "from": "them", "box": box(b"lunch"),
+            "bond": local_ai_friends.bond_id(pubs["Ben"], pubs["Ann"]), "files": [12 + 9 + 16, 12 + 11 + 16]}, "exactly what was sent")
         st, data, hd = raw("GET", f"/files/{m['id']}/1", BEN)
-        ok(data == b"<script>" and hd["Content-Type"] == "application/octet-stream" and hd["Content-Disposition"] == "attachment"
-           and "sandbox" in hd["Content-Security-Policy"], "anything that isn't a picture is only a download")
+        ok(st == 200 and b64(data) == box(b"another one") and hd["Content-Type"] == "application/octet-stream" and hd["Content-Disposition"] == "attachment", "its files, as they came")
         ok(raw("GET", f"/files/{m['id']}/0", CAT)[0] == 404 and raw("GET", f"/files/{m['id']}/%C2%B2", BEN)[0] == 404
            and raw("GET", f"/files/{m['id']}/9", BEN)[0] == 404, "not for anyone else")
-        ok(http("GET", "/messages?after=0", ANN)[1]["messages"][0]["from"] == "me", "the sender's other devices get it too")
-        ok(http("GET", "/messages?after=0", CAT)[1]["messages"] == [], "a third person gets nothing")
-        blob = b"".join(p.read_bytes() for p in tmp.glob("friends.db*"))
-        ok(b"salmon" not in blob and b"lunch" not in blob and "午餐".encode() not in blob, "nothing of it is readable on the host's disk")
-        st, again = http("POST", f"/{ben}/messages", ANN, msg)
-        ok(again.get("again") and again["id"] == s1["id"] and len(http("GET", "/messages?after=0", BEN)[1]["messages"]) == 1,
-           "sent twice (a lost answer), it arrives once")
+        ok(news(ANN)[0]["from"] == "me" and news(ANN)[0]["box"] == box(b"lunch"), "the sender's other devices get it too")
+        ok(news(CAT) == [], "a third person gets nothing")
+        st, again = http("POST", f"/{ben}/messages", ANN, msg("msg-0001", "Ann", "Ben", b"lunch"))
+        ok(again.get("again") and again["id"] == s1["id"] and len(news(BEN)) == 1, "sent twice (a lost answer), it arrives once")
         # unread, and read on another device
         f = http("GET", "", BEN)[1]["friends"][0]
-        ok(f["unread"] == 1 and f["last"]["from"] == "them" and f["last"]["shared"] and "lunch" in f["last"]["text"], "the list: unread, last words")
+        ok(f["unread"] == 1 and f["last"] == {"at": m["at"], "from": "them"}, "the list: unread, and when (the host can't say what)")
         rev = http("GET", "", BEN)[1]["rev"]
         ok(http("POST", f"/{ann}/read", BEN, {"at": m["at"]})[0] == 200 and http("GET", "", BEN)[1]["friends"][0]["unread"] == 0
            and http("GET", f"/messages?after={got['cursor']}&rev={rev}&wait=5", BEN)[1]["rev"] != rev, "read: the other devices hear of it")
         ok(http("GET", "", ANN)[1]["friends"][0]["unread"] == 0, "one's own message isn't unread")
         ok(http("POST", f"/{ann}/read", BEN, {"at": 10 ** 15})[1]["read"] < 10 ** 14, "nothing is read ahead of time")
-        # who may write
-        ok(http("POST", f"/{ben}/messages", CAT, {"id": "hello-001", "text": "hi"})[0] == 404, "only friends can write")
-        for bad in ({"id": "x", "text": "a"}, {"id": "msg-0002"}, {"id": "msg-0002", "text": " "}, {"id": "msg-0002", "text": 5},
-                    {"id": "msg-0002", "shared": [{"role": "system", "content": "x"}]}, {"id": "msg-0002", "shared": "x"},
-                    {"id": "msg-0002", "files": [{"data": "!!"}]}, {"id": "msg-0002", "files": [{}] * 13}):
-            ok(http("POST", f"/{ben}/messages", ANN, bad)[0] == 400, "refused: " + json.dumps(bad)[:60])
-        ok(http("POST", f"/{ben}/messages", ANN, {"id": "msg-0002", "text": "x" * 20_001})[0] == 413, "too long")
+        # who may write, and what
+        ok(http("POST", f"/{ben}/messages", CAT, msg("hello-001", "Cat", "Ben"))[0] == 404, "only friends can write")
+        good = msg("msg-0002", "Ann", "Ben")
+        for bad in ({"id": "x"}, {"bond": None}, {"box": ""}, {"box": "!!"}, {"box": b64(b"plain words")}, {"box": 5}, {"box": "ü"}, {"files": "x"}, {"files": [{}]}, {"files": [box(b"x")] * 13}):
+            ok(http("POST", f"/{ben}/messages", ANN, dict(good, **bad))[0] == 400, "refused: " + json.dumps(bad)[:60])
+        ok(http("POST", f"/{ben}/messages", ANN, dict(good, box=b64(b"x" * (local_ai_friends.BOX_MAX + 1))))[0] == 413, "too long")
+        ok(http("POST", f"/{ben}/messages", ANN, dict(good, bond="0" * 16))[0] == 409, "locked for a friendship that isn't the current one: refused, so it can be locked anew")
         # deleting my copy
-        s2 = http("POST", f"/{ann}/messages", BEN, {"id": "msg-0001", "text": "yum"})[1]
+        s2 = http("POST", f"/{ann}/messages", BEN, msg("msg-0001", "Ben", "Ann", b"yum"))[1]
         ok(s2["id"] != s1["id"] and s2["at"] > s1["at"], "the same id from someone else is another message")
         cur = http("GET", "", BEN)[1]["cursor"]
         ok(http("DELETE", "/messages/" + s1["id"], BEN)[0] == 200, "my copy can be deleted")
-        gone = http("GET", f"/messages?after={cur}", BEN)[1]["messages"]
-        ok([(g["id"], g.get("gone")) for g in gone] == [(s1["id"], True)] and raw("GET", f"/files/{s1['id']}/0", BEN)[0] == 404,
+        ok([(g["id"], g.get("gone")) for g in news(BEN, cur)] == [(s1["id"], True)] and raw("GET", f"/files/{s1['id']}/0", BEN)[0] == 404,
            "my other devices hear of it, and the picture is gone")
-        ok(len([g for g in http("GET", "/messages?after=0", ANN)[1]["messages"] if not g.get("gone")]) == 2, "the friend keeps theirs")
+        ok(len([g for g in news(ANN) if not g.get("gone")]) == 2, "the friend keeps theirs")
         ok(http("DELETE", "/messages/m_" + "0" * 32, BEN)[0] == 200 and http("DELETE", "/messages/x", BEN)[0] == 404,
            "one the host has long forgotten can be deleted on the other devices")
-        # a replaced key: the same person, everything readable with the new key
+        # another device of the same person
+        rev = http("GET", "", ANN)[1]["rev"]
+        st, ad = http("POST", "/devices", ANN, {"commit": "ee" * 32, "label": "iPhone\u202e\n · Safari"})
+        aid = "/devices/" + ad["id"]
+        ok(st == 201 and [(x["id"], x["label"], x["state"]) for x in http("GET", f"", ANN)[1]["adding"]] == [(ad["id"], "iPhone  · Safari", "asked")]
+           and http("GET", f"/messages?after=0&rev={rev}&wait=5", ANN)[1]["rev"] != rev, "a new device asks: the others hear of it, and what it is")
+        ok(http("GET", "", BEN)[1]["adding"] == [] and http("GET", aid, BEN)[0] == 404 and http("POST", aid + "/answer", BEN, {"pub": "0" * 64, "nonce": "0" * 32})[0] == 404,
+           "nobody else sees it or can answer")
+        ok(http("POST", aid + "/show", ANN, {"pub": "0" * 64, "nonce": "0" * 32})[0] == 409 and http("POST", aid + "/give", ANN, {"box": box(b"s")})[0] == 409,
+           "the new device doesn't show its key before it was answered, and nothing is given before that")
+        ok(http("POST", aid + "/answer", ANN, {"pub": "aa" * 32, "nonce": "ab"})[0] == 400, "an answer has its shape")
+        waiter = threading.Thread(target=lambda: got.update(add=http("GET", aid + "?state=asked&wait=20", ANN)[1]))
+        waiter.start()
+        time.sleep(0.2)
+        ok(http("POST", aid + "/answer", ANN, {"pub": "aa" * 32, "nonce": "ab" * 16})[0] == 200, "a device that is used already answers")
+        waiter.join(10)
+        ok(got["add"]["state"] == "answered" and got["add"]["answer"] == {"pub": "aa" * 32, "nonce": "ab" * 16}, "the new one hears it at once")
+        ok(http("POST", aid + "/answer", ANN, {"pub": "ff" * 32, "nonce": "ab" * 16})[0] == 409, "only one device answers")
+        ok(http("POST", aid + "/show", ANN, {"pub": "bb" * 32, "nonce": "cd" * 16})[0] == 200
+           and http("GET", aid, ANN)[1]["show"] == {"pub": "bb" * 32, "nonce": "cd" * 16} and http("GET", aid, ANN)[1]["commit"] == "ee" * 32,
+           "then the new one shows its key, to be held against what it said first")
+        ok(http("POST", aid + "/give", ANN, {"box": box(b"the secret")})[0] == 200 and http("GET", aid, ANN)[1]["box"] == box(b"the secret")
+           and http("GET", "", ANN)[1]["adding"] == [], "and gets the secret, locked")
+        ok(b"the secret" not in b"".join(p.read_bytes() for p in tmp.glob("friends.db*")), "none of it touches the disk")
+        a2 = http("POST", "/devices", ANN, {"commit": "ee" * 32})[1]["id"]
+        ok(http("POST", f"/devices/{a2}/refuse", ANN)[1]["state"] == "refused" and http("POST", f"/devices/{a2}/answer", ANN, {"pub": "aa" * 32, "nonce": "ab" * 16})[0] == 409, "Not Me ends it")
+        a3 = http("POST", "/devices", ANN, {"commit": "ee" * 32})[1]["id"]
+        svc.adds[a3]["made"] -= local_ai_friends.ADD_S + 1
+        ok(http("GET", "/devices/" + a3, ANN)[0] == 404, "it doesn't wait for ever")
+        sts = [http("POST", "/devices", ANN, {"commit": "ee" * 32})[0] for _ in range(local_ai_friends.ADDS_HOUR)]
+        ok(sts[-1] == 429 and len(http("GET", "", ANN)[1]["adding"]) == local_ai_friends.ADDS_OPEN, "nobody is asked all the time")
+        # a replaced key: the same person, and nothing has to be locked anew
         ANN2 = new_key()
         ok(http("POST", "/v1/keys/replace", ANN, {"key": ANN2})[0] == 200, "Ann replaces her key")
-        ok(http("POST", f"/{ann}/messages", BEN, {"id": "msg-0005", "text": "between"})[0] == 201, "written before she used the new one")
-        ok(http("GET", "", ANN)[0] == 401 and http("GET", "", ANN2)[1]["me"]["id"] == ann, "she is the same person")
-        ok([g["text"] for g in http("GET", "/messages?after=0", ANN2)[1]["messages"]] == [msg["text"], "yum", "between"]
-           and raw("GET", f"/files/{s1['id']}/0", ANN2)[1] == png, "her messages and pictures open with the new key")
-        ok(http("POST", f"/{ann}/messages", BEN, {"id": "msg-0003", "text": "new key?"})[0] == 201
-           and http("GET", "/messages?after=0", ANN2)[1]["messages"][-1]["text"] == "new key?", "and new ones do")
+        ok(http("POST", f"/{ann}/messages", BEN, msg("msg-0005", "Ben", "Ann", b"between"))[0] == 201, "written before she used the new one")
+        ok(http("GET", "", ANN)[0] == 401 and http("GET", "", ANN2)[1]["me"] == {"id": ann, "name": "Ann", "pub": pubs["Ann"]}, "she is the same person")
+        ok([g["box"] for g in news(ANN2)] == [box(b"lunch"), box(b"yum"), box(b"between")] and b64(raw("GET", f"/files/{s1['id']}/0", ANN2)[1]) == box(b"a picture"),
+           "her messages and pictures come with the new key")
         # a renamed key is the same person; a new key that gets the old name is not
         keys = load_keys()
         keys["Benjamin"] = keys.pop("Ben")
@@ -5296,50 +5335,60 @@ def _friends_selftest() -> int:
         keys["Ben"] = {"hash": hash_key(BEN2)}
         save_keys(keys)
         store._mtime = None
-        ok(http("GET", "", BEN2)[1]["friends"] == [] and http("GET", "/messages?after=0", BEN2)[1]["messages"] == [],
+        ok(http("GET", "", BEN2)[1]["friends"] == [] and http("GET", "", BEN2)[1]["me"]["pub"] is None and news(BEN2) == [],
            "someone new under an old name starts empty")
-        ok(http("GET", "", BEN)[1]["me"] == {"id": ben, "name": "Benjamin"}
-           and http("GET", "", ANN2)[1]["friends"][0]["name"] == "Benjamin", "a renamed friend is still the friend")
+        ok(http("GET", "", BEN)[1]["me"]["id"] == ben and http("GET", "", ANN2)[1]["friends"][0]["bonds"][0]["name"] == "Ben",
+           "a renamed friend is still the friend, under the name they connected with")
         # a key that is gone
         keys = load_keys()
         keys["Benjamin"]["disabled"] = True
         save_keys(keys)
         store._mtime = None
-        ok(http("POST", f"/{ben}/messages", ANN2, {"id": "msg-0004", "text": "there?"})[0] == 410
+        ok(http("POST", f"/{ben}/messages", ANN2, msg("msg-0004", "Ann", "Ben"))[0] == 410
            and http("GET", "", ANN2)[1]["friends"][0].get("gone"), "nobody writes to a key that's switched off")
         keys["Benjamin"].pop("disabled")
         save_keys(keys)
         store._mtime = None
         # the limits, and 30 days
-        cat = meet(ANN2, CAT) and next(x["id"] for x in http("GET", "", ANN2)[1]["friends"] if x["name"] == "Cat")
+        cat = accept(ANN2, "Ann", link(CAT, "Cat")[0])[1]["id"]
         local_ai_friends.RATE, keep = 3, local_ai_friends.RATE
         try:
-            sts = [http("POST", f"/{cat}/messages", ANN2, {"id": "flood-%03d" % i, "text": "x"})[0] for i in range(4)]
+            sts = [http("POST", f"/{cat}/messages", ANN2, msg("flood-%03d" % i, "Ann", "Cat"))[0] for i in range(4)]
         finally:
             local_ai_friends.RATE = keep
         ok(sts[-1] == 429 and 201 in sts, "a flood is stopped")
         svc.sent.clear()
         local_ai_friends.PAIR_BYTES, keep = 2000, local_ai_friends.PAIR_BYTES
         try:
-            sts = [http("POST", f"/{cat}/messages", ANN2, {"id": "large-%03d" % i, "text": "x" * 1200})[0] for i in range(2)]
+            sts = [http("POST", f"/{cat}/messages", ANN2, msg("large-%03d" % i, "Ann", "Cat", b"x" * 1200))[0] for i in range(2)]
         finally:
             local_ai_friends.PAIR_BYTES = keep
         ok(sts == [201, 507], "one friend can't fill the other's mailbox")
         svc.db.execute("UPDATE msgs SET at = at - ? WHERE id = ?", (31 * 86400 * 1000, s1["id"]))
         svc.sweep(force=True)
-        ok(s1["id"] not in [g["id"] for g in http("GET", "/messages?after=0", ANN2)[1]["messages"]]
-           and svc.db.execute("SELECT count(*) FROM files").fetchone()[0] == 0, "after 30 days it is gone, its files too")
+        ok(s1["id"] not in [g["id"] for g in news(ANN2)] and svc.db.execute("SELECT count(*) FROM files").fetchone()[0] == 0, "after 30 days it is gone, its files too")
         # ending it
         ok(http("DELETE", "/" + ben, ANN2)[0] == 200 and len(http("GET", "", ANN2)[1]["friends"]) == 1
            and [x["id"] for x in http("GET", "", ANN2)[1]["removed"]] == [ben]
-           and http("POST", f"/{ben}/messages", ANN2, {"id": "msg-0008", "text": "x"})[0] == 404
-           and http("GET", "", BEN)[1]["friends"][0]["gone"] and http("POST", f"/{ann}/messages", BEN, {"id": "msg-0009", "text": "x"})[0] == 404,
+           and http("POST", f"/{ben}/messages", ANN2, msg("msg-0008", "Ann", "Ben"))[0] == 404
+           and http("GET", "", BEN)[1]["friends"][0]["gone"] and http("POST", f"/{ann}/messages", BEN, msg("msg-0009", "Ben", "Ann"))[0] == 404,
            "ending it ends it for both, and the remover's devices are told")
-        ok([g["text"] for g in http("GET", "/messages?after=0", BEN)[1]["messages"] if not g.get("gone")] == ["yum", "between", "new key?"],
-           "the other keeps what they had")
-        ok(meet(BEN, ANN2) == ben and http("POST", f"/{ann}/messages", BEN, {"id": "msg-0010", "text": "back"})[0] == 201
-           and http("GET", "", ANN2)[1]["removed"] == [] and http("GET", "", ANN2)[1]["friends"][0]["last"]["text"] == "back",
-           "a new link connects them again")
+        ok([g["box"] for g in news(BEN) if not g.get("gone")] == [box(b"yum"), box(b"between")], "the other keeps what they had")
+        ok(accept(BEN, "Ben", link(ANN2, "Ann")[0])[1]["id"] == ann and http("POST", f"/{ann}/messages", BEN, msg("msg-0010", "Ben", "Ann", b"back"))[0] == 201
+           and http("GET", "", ANN2)[1]["removed"] == [] and http("GET", "", ANN2)[1]["friends"][0]["last"]["from"] == "them", "a new link connects them again")
+        ok([len(http("GET", "", k)[1]["friends"][0]["bonds"]) for k in (ANN2, BEN)] == [1, 2], "the one who kept the messages keeps what opens them")
+        # starting over: every device is lost
+        old, pubs["Ann"] = pubs["Ann"], "a9" * 32
+        waiting = link(CAT, "Cat")[0]
+        ok(http("POST", "/me", ANN2, {"pub": pubs["Ann"], "start_over": True})[0] == 200 and http("GET", "", ANN2)[1]["me"]["pub"] == pubs["Ann"]
+           and all(x.get("gone") for x in http("GET", "", ANN2)[1]["friends"]) and http("GET", "", BEN)[1]["friends"][0]["gone"]
+           and http("GET", "", ANN2)[1]["removed"] == [] and any(g["box"] == box(b"back") for g in news(BEN) if not g.get("gone")),
+           "starting over ends every friendship, and takes no message from anyone")
+        ok(accept(ANN2, "Ann", link(BEN, "Ben")[0])[0] == 200 and http("POST", f"/{ann}/messages", BEN, dict(msg("msg-0011", "Ben", "Ann"),
+            bond=local_ai_friends.bond_id(old, pubs["Ben"])))[0] == 409 and http("POST", f"/{ann}/messages", BEN, msg("msg-0011", "Ben", "Ann", b"new"))[0] == 201,
+           "connected again, only the new public key counts")
+        http("POST", "/me", CAT, {"pub": "c9" * 32, "start_over": True})
+        ok(accept(BEN, "Ben", waiting)[0] == 404, "links made before starting over are gone")
         ok(http("DELETE", "/" + ann, BEN)[0] == 200 and http("DELETE", "/" + ben, ANN2)[0] == 200
            and http("DELETE", "/" + ben, ANN2)[0] == 404 and http("GET", "", BEN)[1]["friends"] == [], "both can remove it")
         ok((os.stat(tmp / "friends.db").st_mode & 0o777) == 0o600, "the file is the host's own")

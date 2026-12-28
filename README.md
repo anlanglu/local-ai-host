@@ -1055,8 +1055,17 @@ Current users: *(see `local-ai-router.sh key list` on the host)*
 ### Messages between friends
 
 `local_ai_friends.py`, `/v1/friends` in the router (2026-12-28; what is stored and for how long: `SECURITY.md`). People with a
-key write to each other from the chat page and the iPhone app. The host passes messages on (SQLite `~/.local_ai/friends.db`,
-one copy sealed to each person's key, 30 days); home bases and browsers keep them.
+key write to each other from the chat page and the iPhone app, locked end to end. The host passes messages on (SQLite
+`~/.local_ai/friends.db`, 30 days) and can't open them; home bases and browsers keep them.
+
+- The locks are the devices' business: the rules are in `testkit/friends/PROTOCOL.md` (outside the repos), the code in `chat.js` "the locks",
+  the app's `FriendSeal.swift` and `local-ai-assist.py`, all checked against one `vectors.json`. The host only checks shapes and sizes.
+  **Never derive anything from the Local AI key there:** the host sees that key with every request.
+- A person's **secret** is made by their first device; `POST /v1/friends/me {pub}` keeps its public half, and refuses another one unless the
+  person starts over (`start_over`: every friendship ends, nobody loses a message). A friend link's code never reaches the host, only `look`;
+  `links/accept` leaves each side a **bond** (the other's public key and a proof made with the code), which every device checks itself.
+- **Another device** gets the secret from one used already: `POST /v1/friends/devices`, then `answer`, `show`, `give` (only in memory, 10 minutes).
+  Both show the same three pictures, made from both public keys; a host in between would make them differ.
 
 - A **person** is a key's entry under an id of its own (`f_...`): it follows a replaced key (`Keys.replace` calls `Friends.rekey`
   through `connections_rekey`) and a renamed one (same hash). A new key that gets an old name is someone new.
@@ -1064,9 +1073,8 @@ one copy sealed to each person's key, 30 days); home bases and browsers keep the
   `GET /v1/friends/messages?after=<seq>&rev=<rev>&wait=25` and are answered at once when there is something. `epoch` names the
   file: when it changes (a new host), devices start over from 0.
 - The sender makes a message's id, so sending again after a lost answer never doubles it.
-- Without the `cryptography` package the routes answer 503 and the apps show nothing of it.
 - Tests: `local-ai-router.sh selftest` ("messages between friends"); browsers, a real home base and a real router together:
-  `testkit/friends/run.sh`.
+  `testkit/friends/run.sh` (with a host that cheats: swapped keys in links and bonds, one in the middle, turned messages).
 
 ### Usage tracking
 

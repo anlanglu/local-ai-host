@@ -422,23 +422,27 @@ catches up on its next launch or foreground.
 ## Messages between friends
 
 People with a key can write to each other from the chat page and the iPhone app (`local_ai_friends.py`,
-`/v1/friends`). The host only passes the messages on:
+`/v1/friends`), **encrypted end to end**: only the two people's devices can open a message. The host passes it on.
 
 | What | Rule |
 |---|---|
-| Who | Two people connect with a **private friend link** one of them makes and sends. It works once, for 7 days; the host keeps only its hash. Nobody can list or search who has a key; a friend sees the name on yours. |
-| On the host's disk | Each message, its pictures and files are stored twice in `~/.local_ai/friends.db`, one copy sealed to each person's key (MTXV1, as above). The admin key opens neither. |
-| In the clear there | Who is connected with whom, and each message's time, direction and size. None of it is logged or shown on the status and usage pages. |
-| Lifetime | Deleted 30 days after it was sent (checked hourly while the router is used), or when you delete it: your copy goes, on your other devices too; the other person keeps theirs. The lasting copy is on your home base (sealed like the rest when it is shared), or in your browser or app without one. |
-| Agents | No model, agent, memory or schedule reads a message. It reaches one only when you press Share, pick a chat and send it yourself; it is then quoted and marked as your friend's words. An agent on the host can't reach `/v1/friends` (its token only calls models). |
+| What opens a message | A secret (X25519) that a person's first device makes, silently. It stays on their devices and their home base. The host gets its public half only. Nothing is derived from the Local AI key, because the host sees that key with every request. Nobody is shown it, types it or copies it. |
+| Who | Two people connect with a **private friend link** one of them makes and sends. It works once, for 7 days. The host never gets the code in it, only a value that finds the link. With the code, the two devices prove their public keys to each other, so a key swapped on the host is noticed. Nobody can list or search who has a key; a friend sees the name on yours. |
+| A message | AES-256-GCM under a key made from both people's secrets, the sender, the message's id and the part: the host can't read it, change it, move it or make it look like it came from the other person. Sizes are padded a little. |
+| A new device of yours | Asks one you already use, which asks you. Both show three pictures; you tap the match, and the secret goes over, locked. A host in between would make the pictures differ (it has one chance in 262,144). If you have no other device at hand, the home base hands out its copy after someone picked the pictures on that computer's own screen. |
+| All devices lost, no home base | You start over: earlier messages can't be opened any more by you, and each friend needs a new link. Nobody can recover them. |
+| On the host's disk | The locked messages in `~/.local_ai/friends.db`. In the clear: who is connected with whom, public keys, and each message's time, direction, size and number of files. While a device is being added, what it calls itself ("iPhone · Safari") is in memory. None of it is logged or shown on the status and usage pages. |
+| Lifetime | Deleted 30 days after it was sent (checked hourly while the router is used), or when you delete it: your copy goes, on your other devices too; the other person keeps theirs. The lasting copy is on your home base (locked as it came), or in your browser or app without one. |
+| Agents | No model, agent, memory or schedule reads a message. It reaches one only when you press Share, pick a chat and send it yourself; it is then quoted and marked as your friend's words, and the host's models read it like anything else in a chat. An agent on the host can't reach `/v1/friends` (its token only calls models). |
 | Files from a friend | Pictures are shown; anything else is only offered as a download, never opened. |
-| Notifications | Your home base sends them: who wrote, never what. |
+| Notifications | Your home base sends them: who wrote, never what; and when a new device asks to join yours. |
 | Limits | 60 messages in 10 minutes, 11 MB of files per message, 400 MB from one friend and 1 GB in all within the 30 days. |
-| Replacing a key | What still waits on the host is sealed to the new key in the same step. |
+| Replacing a key | Changes nothing about the messages: they never depended on it. |
 
-As everywhere here, the host process sees a message in memory while it passes through, so this is not
-end-to-end encryption: whoever runs the host could change its software to read along.
-
+What this does not cover: whoever publishes the chat page and the app could change *them*; a device or home base that
+someone else controls (the messages are readable there, and a home base's owner could with effort get at the copy of the
+secret of someone they share it with); and there is no forward secrecy: someone who gets hold of a person's secret *and* of the
+locked messages can open the earlier ones too. A lost phone: replace your Local AI key, and it gets nothing new.
 ## Chat
 
 Ordinary (streaming) chat conversations live on **your** computer; the host receives them with each
