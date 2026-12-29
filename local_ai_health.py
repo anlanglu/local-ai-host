@@ -55,6 +55,9 @@ WRITE_RULES = """- health_log puts what they ate or drank into Apple Health; hea
   "{total}" each, up to {max} days in one call.
 - Leave out an amount you don't know; never put 0 or a made-up number for it. An estimate from what they described is
   fine when you say it is one.
+- A past day that has food from another app is not added to by itself ("not added" in health_read): it would count twice.
+  Tell them. When they say your log is the right one, log it again with override=true: the day then adds up to your
+  amounts. Never use override unless they asked for it.
 - Never make a file for Apple Health to import: these tools are the way.
 - What you log is shown under your reply, with Undo, and their iPhone adds it to Apple Health by itself, mostly within
   a minute, else when it is next unlocked. So say in a few words what you logged, and don't say it is in Apple Health
@@ -74,7 +77,9 @@ TOOLS = [
              "type": "object", "required": ["date", "name"], "properties": dict(
                  {"date": _DATE, "name": _NAME, "time": _TIME,
                   "what": {"type": "string", "description": "what it was, in a few words"}},
-                 **{k: {"type": "number", "description": "%s, in %s" % v[:2]} for k, v in AMOUNTS.items()})}}}}},
+                 **{k: {"type": "number", "description": "%s, in %s" % v[:2]} for k, v in AMOUNTS.items()})}},
+         "override": {"type": "boolean", "description": "only when the person said their log here is right and another app's "
+                      "food on those days shouldn't count: the days then add up to these amounts"}}}},
     {"name": "health_weight",
      "description": "Log a weight the person tells you to their Apple Health (kg or lb). One per day: a later one replaces it.",
      "inputSchema": {"type": "object", "required": ["date"], "properties": {
@@ -165,7 +170,7 @@ STATES = {"done": "in Apple Health", "waiting": "waiting for the iPhone", "held"
 
 def entry_line(e: dict) -> str:
     state = STATES.get(e.get("state") or "", "")
-    if state == "not added" and e.get("why"):
+    if state and e.get("why"):
         state += ": " + e["why"]
     return "%s %s%s: %s%s" % (e["date"], e["name"], " " + e["time"] if e.get("time") else "", amounts(e),
                               " (%s)" % state if state else "")
@@ -240,7 +245,7 @@ def _record(t, op: dict) -> None:
     t.health_ops[:] = [o for o in t.health_ops if key_of(o["date"], o["name"]) != k] + [op]
 
 
-def _log(t, entries) -> str:
+def _log(t, entries, override=False) -> str:
     if not isinstance(entries, list) or not entries:
         raise Bad("entries must be a list with at least one entry")
     if len(entries) > MAX_ENTRIES:
@@ -264,6 +269,8 @@ def _log(t, entries) -> str:
                 for x in same_day:
                     _record(t, {"op": "remove", "date": x["date"], "name": x["name"]})
                 gone = ", in place of that day's " + ", ".join(x["name"] for x in same_day)
+            if override:
+                e["over"] = "override"
             _record(t, e)
             said.append("%s %s: %s%s%s" % (e["date"], e["name"], amounts(e),
                                            " (was %s)" % amounts(old) if old and amounts(old) != amounts(e) else
@@ -271,7 +278,8 @@ def _log(t, entries) -> str:
         except Bad as why:
             who = "%s %s" % (_line(a.get("date"), 12), _line(a.get("name"), 40)) if isinstance(a, dict) else ""
             bad.append("%s: %s" % (who.strip() or "an entry", why))
-    text = ("Logged: " + "; ".join(said) + ". Their iPhone adds it to Apple Health." if said else "")
+    text = ("Logged: " + "; ".join(said) + ". Their iPhone adds it to Apple Health" + (
+        ", less what another app already has there, so each day comes to these amounts." if override else ".") if said else "")
     if bad:
         text += (" " if text else "") + "NOT logged: " + "; ".join(bad) + "."
     if not said:
@@ -319,7 +327,7 @@ def call(t, name: str, args) -> tuple:
                 raise Bad("no iPhone of theirs has allowed Local AI to write to Apple Health. They can allow it in the Local AI "
                           "app on their iPhone, under Settings, then Health")
             if name == "health_log":
-                return _log(t, args.get("entries")), False
+                return _log(t, args.get("entries"), args.get("override") in (True, "true")), False
             if name == "health_weight":
                 date, at = _when(t, args)
                 kg, lb = number(args.get("kg")), number(args.get("lb"))

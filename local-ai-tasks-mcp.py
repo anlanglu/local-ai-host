@@ -3171,6 +3171,9 @@ def _health_selftest(ok, req, tool, good: str) -> None:
        == [("remove", "2026-12-28", "Breakfast"), ("remove", "2026-12-28", "lunch"), ("log", "2026-12-28", "Day total")]
        and [o["at"] for o in t.health_ops] == sorted({o["at"] for o in t.health_ops}),
        "health: a day's total takes the place of its meals: %s" % text)
+    text, err = do("health_log", entries=[{"date": "2026-12-25", "name": "Day total", "calories": 1900}], override=True)
+    ok(not err and t.health_ops[-1]["over"] == "override" and "comes to these amounts" in text and "over" not in t.health_ops[-2],
+       "health: override goes along when it was asked for, and only then: %s" % text)
     text, err = do("health_weight", date="2026-12-28", lb=177)
     ok(not err and t.health_ops[-1]["kg"] == 80.29 and t.health_ops[-1]["name"] == "Weight", "health: pounds become kilograms")
     ok("Taken out: 2026-12-28 Weight" in do("health_remove", date="2026-12-28", name="weight")[0] and t.health_ops[-1]["op"] == "remove",
