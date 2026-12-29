@@ -73,6 +73,7 @@ from typing import Optional
 
 import local_ai_agent
 import local_ai_connect
+import local_ai_skills
 
 try:
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -760,7 +761,8 @@ class Tools:
                                       connections=self.app.connect.connected(key, model),
                                       vision=cat.get("vision", True),
                                       sched=args.get("schedules") if audience == "person" else None,
-                                      effort=str(args.get("effort") or "").strip().lower())
+                                      effort=str(args.get("effort") or "").strip().lower(),
+                                      skills=self.app.skills.active(key))
         except local_ai_agent.AgentError as exc:
             raise ToolError("The host did not start the agent task: " + exc.message, exc.status)
         log.info("agent task %s submitted by %s (%s, %s, %d files, %d inherited)", t.id, who(key),
@@ -1061,6 +1063,7 @@ class App:
         self.tools = Tools(self)
         self.agents = local_ai_agent.AgentRunner(cfg.router)
         self.connect = local_ai_connect.ConnectService(cfg.base)
+        self.skills = local_ai_skills.Skills()
         self.agents.connect = self.connect
         self.lock = threading.Lock()
         self.used_codes: dict = {}
@@ -1384,13 +1387,16 @@ class Handler(BaseHTTPRequestHandler):
         self._dispatch({"/mcp": self._mcp, "/oauth/register": self._register,
                         "/oauth/authorize": self._authorize_post, "/oauth/token": self._token})
 
+    def do_PUT(self) -> None:  # noqa: N802
+        self._dispatch({})
+
     def do_DELETE(self) -> None:  # noqa: N802
         self._dispatch({})
 
     def do_OPTIONS(self) -> None:  # noqa: N802
         self._code, self._who = 204, "-"
         self._send(204, b"", "text/plain", {
-            "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+            "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
             "Access-Control-Allow-Headers": ("Authorization, Content-Type, Accept, "
                                              "Mcp-Protocol-Version, Mcp-Session-Id, "
                                              "Last-Event-ID"),
@@ -1405,7 +1411,10 @@ class Handler(BaseHTTPRequestHandler):
         GET  /v1/agent/tasks/<id>?wait=<s>     progress (status, steps, recent tool calls)
         GET  /v1/agent/tasks/<id>/result       answer, files, tool calls
         GET  /v1/agent/tasks/<id>/files/<path> one file
-        DELETE /v1/agent/tasks/<id>            cancel, or delete a finished one"""
+        DELETE /v1/agent/tasks/<id>            cancel, or delete a finished one
+        GET, POST /v1/agent/skills             the key's skills and the catalog; add one (local_ai_skills.py)
+        POST /v1/agent/skills/look             what is at a GitHub address, before adding it
+        GET, PUT, DELETE /v1/agent/skills/<id> one, whole; switch or change it; remove it"""
         key, sent = self._bearer_key()
         if key is None:
             return self._unauthorized(sent)
@@ -1445,7 +1454,9 @@ class Handler(BaseHTTPRequestHandler):
                                         # gets the schedules tools (local_ai_agent.SCHED_RULES)
                                         "schedules": True,
                                         # ... and `effort`, how hard the model thinks (with_effort)
-                                        "effort": True})
+                                        "effort": True,
+                                        # ... and has a Skills menu (local_ai_skills.py)
+                                        "skills": local_ai_skills.available()})
             if rest == ["tasks"] and method == "POST":
                 try:
                     args = json.loads(self._body() or b"{}")
@@ -1480,6 +1491,28 @@ class Handler(BaseHTTPRequestHandler):
                 if len(rest) == 2 and method == "DELETE":
                     cs.remove(key, rest[1])
                     return self._json(200, {"id": rest[1], "removed": True})
+            if rest[:1] == ["skills"] and len(rest) <= 2:
+                sk = self.app.skills
+                if method in ("POST", "PUT"):
+                    try:
+                        args = json.loads(self._body() or b"{}")
+                    except ValueError:
+                        args = None
+                    if not isinstance(args, dict):
+                        return self._json(400, {"error": {"message": "body must be a JSON object"}})
+                if len(rest) == 1 and method == "GET":
+                    return self._json(200, sk.list(key))
+                if len(rest) == 1 and method == "POST":
+                    return self._json(200, sk.add(key, args))
+                if rest[1:] == ["look"] and method == "POST":       # what is at an address, before adding it
+                    return self._json(200, sk.look(args))
+                if len(rest) == 2 and method == "GET":
+                    return self._json(200, sk.get(key, rest[1]))
+                if len(rest) == 2 and method == "PUT":
+                    return self._json(200, sk.update(key, rest[1], args))
+                if len(rest) == 2 and method == "DELETE":
+                    sk.remove(key, rest[1])
+                    return self._json(200, {"id": rest[1], "removed": True})
             if len(rest) >= 2 and rest[0] == "tasks":
                 tid = rest[1]
                 if len(rest) == 2 and method == "GET":
@@ -1501,7 +1534,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(exc.status, {"error": {"message": str(exc)}})
         except local_ai_agent.AgentError as exc:
             return self._json(exc.status, {"error": {"message": exc.message}})
-        except local_ai_connect.ConnectError as exc:
+        except (local_ai_connect.ConnectError, local_ai_skills.SkillError) as exc:
             return self._json(exc.status, {"error": {"message": exc.message}})
         except ValueError:
             return self._json(400, {"error": {"message": "bad query parameter"}})
@@ -1910,6 +1943,15 @@ if sch:
         "- Old one (daily 06:00, tools, results come to this chat): Ask what I had for breakfast and log it. xxx" in rules_txt
         and "x…" in rules_txt and "x" * 140 not in rules_txt)
 bnote = "" if servers else " NO BROKER"
+sk = os.environ["HOME"] + "/.config/opencode/skills"        # the person's skills, as OpenCode would find them
+knote = ""
+for d, _, fs in sorted(os.walk(sk)):
+    for f in sorted(fs):
+        b = open(os.path.join(d, f), "rb").read()
+        knote += " SKILL[%s %s]" % (os.path.relpath(os.path.join(d, f), sk), b.decode() if f == "SKILL.md" else len(b))
+if knote:
+    knote += " SKILLRULES=" + rules_txt.split("added these skills for you: ")[1].split(". A skill")[0]
+    ev("tool_use", messageID="m1", tool="skill", state={"status": "completed", "input": {"id": "chart-helper"}})
 for sid in sorted(servers):
     sv = servers[sid]
     def brpc(method, params, i, sv=sv):
@@ -1962,7 +2004,7 @@ if "PICTURE" in msg:        # a kit tool that answers when its job is done
                                headers=dict(comfy["headers"], **{"Content-Type": "application/json"}))
     urllib.request.urlopen(r, timeout=90).read()
 ev("text", messageID="m2", text="AGENT DONE: " + reply + note + " websearch="
-   + str((cfg.get("websearch") or {}).get("provider")) + inh + aud + bnote + snote)
+   + str((cfg.get("websearch") or {}).get("provider")) + inh + aud + bnote + snote + knote)
 ev("step_finish", messageID="m2", reason="stop", tokens={"input": 3, "output": 4, "cache": {"read": 0}})
 '''
 
@@ -2280,6 +2322,7 @@ def selftest() -> None:  # noqa: C901 - one linear script
     local_ai_agent.GATEWAY_PORT = _s.getsockname()[1]
     _s.close()
     ctmp = Path(tempfile.mkdtemp(prefix="local-ai-selftest-connect-"))
+    local_ai_skills.STORE = ctmp / "skills"
     local_ai_connect.STORE = ctmp / "connections"
     local_ai_connect.CONFIG_FILE = ctmp / "connections.json"
     local_ai_connect.CONFIG_FILE.write_text(json.dumps({"allowed_keys": ["*"]}))
@@ -2777,6 +2820,8 @@ def selftest() -> None:  # noqa: C901 - one linear script
         for x in (rid, v2["id"]):
             req("DELETE", f"/tasks/v1/agent/tasks/{x}", headers=H)
 
+        _skills_selftest(ok, req, tool, good, other)
+
         # connected MCP servers: any address, any key, sealed to the key, access per connection
         import local_ai_vault
         HB = {"Authorization": "Bearer " + other}
@@ -3052,6 +3097,170 @@ def selftest() -> None:  # noqa: C901 - one linear script
     import shutil
     shutil.rmtree(agent_tmp, ignore_errors=True)
     print(f"selftest ok: {checks[0]} checks" + ("" if agent_on else " (agent mode skipped: not macOS)"))
+
+
+def _skills_selftest(ok, req, tool, good: str, other: str) -> None:
+    """The Skills menu and what the agent gets, against a pretend GitHub. (local_ai_connect.ALLOW_PRIVATE is on.)"""
+    SHA, SHA2 = "a1" * 20, "b2" * 20
+    CHART = ("---\nname: Chart Helper\ndescription: >\n  Use when making a chart:\n  \"any\" kind.\n"
+             "disable-model-invocation: true\nallowed-tools:\n  - Read\n---\n\n# Charts\n\nLabel the axes.\n").encode()
+    png = b"\x89PNG" + bytes(range(256))
+    repo = {"skills/chart-helper/SKILL.md": CHART, "skills/chart-helper/ref/colors.md": b"blue", "skills/chart-helper/logo.png": png,
+            "skills/two/SKILL.md": b"---\nname: two\ndescription: 'it''s the second'\n---\nTwo.", "skills/nodesc/SKILL.md": b"Just text.",
+            "skills/big/SKILL.md": b"---\nname: big\ndescription: d\n---\nx", "skills/big/blob.bin": b"",
+            "README.md": b"hi", "evil/SKILL.md": b"---\nname: evil\ndescription: d\n---\nx", "evil/a\\b": b"x"}
+    state = {"limit": False, "asked": [], "tamper": False, "hiccups": 0}
+
+    class FakeGitHub(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            state["asked"].append(self.path)
+            p, code, h, out = urllib.parse.unquote(self.path), 200, {}, b""
+            if state["hiccups"]:
+                state["hiccups"] -= 1
+                code = 503
+            elif state["limit"]:
+                code, h = 403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(int(time.time()) + 600)}
+            elif p.startswith("/repos/ann/kit/commits/"):
+                ref = p.rsplit("/", 1)[-1]
+                out = (SHA if ref in ("HEAD", "main") else SHA2 if ref == "dev" else "").encode()
+                code = 200 if out else 422
+            elif p == "/repos/ann/kit/git/trees/%s?recursive=1" % SHA:
+                out = json.dumps({"tree": [{"path": k, "type": "blob", "mode": "100644", "size": 3 << 20 if k.endswith("blob.bin") else len(v)}
+                                           for k, v in repo.items()] + [{"path": "skills/chart-helper/link", "type": "blob", "mode": "120000", "size": 5},
+                                                                        {"path": "skills", "type": "tree", "mode": "040000"}]}).encode()
+            elif p.startswith("/ann/kit/%s/" % SHA) and p[len("/ann/kit/%s/" % SHA):] in repo:
+                out = repo[p[len("/ann/kit/%s/" % SHA):]]
+                out = out[:-1] + b"!" if state["tamper"] else out
+            else:
+                code = 404
+            self.send_response(code)
+            for k, v in h.items():
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+    gh = ThreadingHTTPServer(("127.0.0.1", 0), FakeGitHub)
+    threading.Thread(target=gh.serve_forever, daemon=True).start()
+    real = local_ai_skills.API, local_ai_skills.RAW, local_ai_skills.CATALOG, local_ai_skills.MAX_SKILLS
+    local_ai_skills.API = local_ai_skills.RAW = f"http://127.0.0.1:{gh.server_address[1]}"
+    U, H, HB = "/tasks/v1/agent/skills", {"Authorization": "Bearer " + good}, {"Authorization": "Bearer " + other}
+
+    def run(task, headers=H):
+        _, _, v = req("POST", "/tasks/v1/agent/tasks", {"task": task}, headers=headers)
+        for _ in range(30):
+            _, _, v = req("GET", f"/tasks/v1/agent/tasks/{v['id']}?wait=5", headers=headers)
+            if v.get("status") not in ("starting", "running"):
+                break
+        res = req("GET", f"/tasks/v1/agent/tasks/{v['id']}/result", headers=headers)[2]
+        req("DELETE", f"/tasks/v1/agent/tasks/{v['id']}", headers=headers)
+        return res
+    try:
+        # the catalog that ships: whole, pinned, and only what the page and the app can draw
+        cat = json.loads(real[2].read_text())["skills"]
+        ok(cat and len({c["id"] for c in cat}) == len(cat) and all(
+            local_ai_skills.SHA_RE.match(c["commit"]) and local_ai_skills.REPO_RE.match(c["repo"]) and local_ai_skills.ID_RE.match(c["id"])
+            and all(c[k] for k in ("title", "title_zh", "about", "about_zh", "group", "group_zh", "by", "license"))
+            and "SKILL.md" in [f["path"] for f in c["files"]] and sum(f["size"] for f in c["files"]) <= local_ai_skills.MAX_BYTES
+            and all(re.match(r"^[0-9a-f]{64}$", f["sha256"]) and local_ai_skills.safe_path(f["path"]) for f in c["files"]) for c in cat),
+           "skills: the catalog is whole and pinned")
+        local_ai_skills.CATALOG = local_ai_skills.STORE.parent / "catalog.json"
+        local_ai_skills.CATALOG.write_text(json.dumps({"skills": [dict(cat[0], id="charts", title="Charts", repo="ann/kit", commit=SHA, path="skills/chart-helper",
+            files=[{"path": k[len("skills/chart-helper/"):], "size": len(v), "sha256": hashlib.sha256(v).hexdigest()}
+                   for k, v in repo.items() if k.startswith("skills/chart-helper/")])]}))
+        st, _, v = req("GET", U, headers=H)
+        ok(st == 200 and v["skills"] == [] and [c["id"] for c in v["catalog"]] == ["charts"] and "files" not in v["catalog"][0]
+           and req("GET", U)[0] == 401 and req("GET", "/tasks/v1/agent/info", headers=H)[2]["skills"] is True,
+           "skills: none at first, the catalog is offered, a key is needed")
+        ok("SKILL" not in run("no skills yet")["answer"], "skills: an agent without any hears nothing of them")
+        # looking before adding
+        st, _, v = req("POST", U + "/look", {"url": "https://github.com/ann/kit"}, headers=H)
+        ok(st == 200 and [c["path"] for c in v["choices"]] == ["evil", "skills/big", "skills/chart-helper", "skills/nodesc", "skills/two"] and v["commit"] == SHA,
+           "skills: a repo with several lists them")
+        want = {"id": "chart-helper", "name": "Chart Helper", "description": "Use when making a chart: \"any\" kind.", "text": "# Charts\n\nLabel the axes."}
+        looks = [req("POST", U + "/look", b, headers=H)[2].get("skill") or {} for b in (
+            {"url": "ann/kit", "path": "skills/chart-helper"}, {"url": "https://github.com/ann/kit/tree/main/skills/chart-helper"},
+            {"url": "github.com/ann/kit/blob/main/skills/chart-helper/SKILL.md"}, {"catalog": "charts"},
+            {"url": "https://raw.githubusercontent.com/ann/kit/refs/heads/main/skills/chart-helper/SKILL.md"})]
+        ok(all(s.get(k) == x for s in looks for k, x in want.items()) and all(s["files"] == 3 and s["commit"] == SHA for s in looks),
+           "skills: one is shown whole, from any way of writing its address: %s" % [list(s.items())[:4] for s in looks if s.get("id") != "chart-helper"])
+        ok(req("GET", U, headers=H)[2]["skills"] == [], "skills: looking adds nothing")
+        bad = [req("POST", U + "/look", {"url": u}, headers=H)[0] for u in (
+            "https://example.com/ann/kit", "http://github.com/ann/kit", "https://github.com/ann", "https://github.com/ann/kit/issues/4", "", "https://github.com/ann/kit/tree/main/../x")]
+        ok(bad == [400] * 6, "skills: other addresses are refused: %s" % bad)
+        ok([req("POST", U + "/look", {"url": u}, headers=H)[0] for u in ("ann/none", "https://github.com/ann/kit/tree/nope", "https://github.com/ann/kit/tree/main/nothing")] == [404] * 3
+           and req("POST", U + "/look", {"url": "ann/kit", "path": "skills/big"}, headers=H)[0] == 413
+           and req("POST", U + "/look", {"url": "ann/kit", "path": "evil"}, headers=H)[0] == 400, "skills: nothing there, too big, or a file name that can't be used")
+        state["limit"] = True
+        st, _, v = req("POST", U + "/look", {"url": "ann/kit"}, headers=H)
+        state["limit"] = False
+        ok(st == 429 and "10 minutes" in v["error"]["message"] or "11 minutes" in v["error"]["message"], "skills: GitHub's limit is said: %s" % v)
+        # adding: as it was looked at, sealed to the key
+        n, state["hiccups"] = len(state["asked"]), 2
+        st, _, v = req("POST", U, {"repo": "ann/kit", "commit": SHA, "path": "skills/chart-helper"}, headers=H)
+        ok(st == 200 and v["on"] is True and v["files"] == 3 and v["own"] is False and not any("/git/trees" in a or "/commits/" in a for a in state["asked"][n:]),
+           "skills: added at the commit that was looked at, through two hiccups of GitHub's")
+        blobs = [p.read_bytes() for p in local_ai_skills.STORE.glob("*.sealed")]
+        ok(len(blobs) == 1 and b"Label the axes" not in blobs[0] and req("GET", U, headers=HB)[2]["skills"] == []
+           and req("GET", U + "/chart-helper", headers=HB)[0] == 404 and req("DELETE", U + "/chart-helper", headers=HB)[0] == 404,
+           "skills: sealed on disk, and no other key's")
+        a = run("make a chart")
+        ok("SKILL[chart-helper/SKILL.md ---\nname: chart-helper\ndescription: \"Use when making a chart: \\\"any\\\" kind.\"\n---\n\n# Charts" in a["answer"]
+           and "disable-model-invocation" not in a["answer"] and "SKILL[chart-helper/ref/colors.md 4]" in a["answer"]
+           and "SKILL[chart-helper/logo.png 260]" in a["answer"] and "SKILLRULES=chart-helper" in a["answer"],
+           "skills: the agent has it, with its files and a header OpenCode takes: " + a["answer"][-700:])
+        ok(not any("skill" in f["path"].lower() for f in a["files"]) and ("skill", "chart-helper") in [(t["tool"], t["input"]) for t in a["tools"]],
+           "skills: not among the results' files; the tool line names it: %s" % a["tools"])
+        ok("SKILL[chart-helper" in tool(good, "delegate_task", {"task": "from another AI", "wait_seconds": 60})[0]
+           and "SKILL[" not in run("other key", HB)["answer"], "skills: tasks from other AI apps have them too, other keys' don't")
+        # off, on
+        ok(req("PUT", U + "/chart-helper", {"on": False}, headers=H)[2]["on"] is False and "SKILL[" not in run("off")["answer"]
+           and req("PUT", U + "/chart-helper", {"on": "x"}, headers=H)[0] == 400
+           and req("PUT", U + "/chart-helper", {"text": "changed"}, headers=H)[0] == 400, "skills: switched off, the agent doesn't have it; someone else's text can't be edited")
+        # the catalog: checked against what was read when it was made
+        st, _, v = req("POST", U, {"catalog": "charts"}, headers=H)
+        ok(st == 200 and v["id"] == "chart-helper" and v["name"] == "Charts" and v["on"] is True and len(req("GET", U, headers=H)[2]["skills"]) == 1,
+           "skills: from the catalog, in place of the same one")
+        state["tamper"] = True
+        st, _, v = req("POST", U, {"catalog": "charts"}, headers=HB)
+        state["tamper"] = False
+        ok(st == 502 and req("GET", U, headers=HB)[2]["skills"] == [], "skills: something else than what was checked is never added")
+        ok(req("POST", U, {"catalog": "nope"}, headers=H)[0] == 404 and req("POST", U, {"repo": "ann/kit", "commit": "main", "path": ""}, headers=H)[0] == 400
+           and req("POST", U, {"repo": "ann/kit", "commit": SHA, "path": "skills/nodesc"}, headers=H)[0] == 400,
+           "skills: only what was looked at, and only with a description")
+        # one's own
+        st, _, v = req("POST", U, {"name": "My Reports", "description": "Use for weekly reports.", "text": "Start with the total."}, headers=H)
+        ok(st == 200 and v["id"] == "my-reports" and v["own"] is True and v["files"] == 1
+           and req("POST", U, {"name": "my reports!", "description": "d", "text": "t"}, headers=H)[0] == 409
+           and req("POST", U, {"name": "x", "description": "", "text": "t"}, headers=H)[0] == 400
+           and req("POST", U, {"name": "x", "description": "d" * 1025, "text": "t"}, headers=H)[0] == 413, "skills: one's own words, checked")
+        st, _, v = req("POST", U, {"name": "", "description": "", "text": CHART.decode().replace("Chart Helper", "\u5468\u62a5")}, headers=H)
+        ok(st == 200 and re.match(r"^skill-[0-9a-f]{8}$", v["id"]) and v["name"] == "\u5468\u62a5" and v["text"] == "# Charts\n\nLabel the axes.",
+           "skills: a pasted SKILL.md fills the name and description; a Chinese name gets an id: %s" % v)
+        st, _, w = req("PUT", U + "/my-reports", {"name": "Reports", "text": "End with the total."}, headers=H)
+        ok(st == 200 and w["id"] == "my-reports" and w["name"] == "Reports" and w["description"] == "Use for weekly reports." and w["text"] == "End with the total."
+           and req("PUT", U + "/my-reports", {"text": " "}, headers=H)[0] == 400
+           and req("GET", U + "/my-reports", headers=H)[2]["text"] == "End with the total.", "skills: one's own can be changed, not emptied")
+        st, _, two = req("POST", U, {"name": "two", "description": "mine", "text": "t"}, headers=H)
+        ok(st == 200 and req("POST", U, {"repo": "ann/kit", "commit": SHA, "path": "skills/two"}, headers=H)[0] == 409, "skills: a GitHub one never replaces one's own")
+        local_ai_skills.MAX_SKILLS = 4
+        ok(req("POST", U, {"name": "five", "description": "d", "text": "t"}, headers=H)[0] == 429, "skills: a limit per key")
+        ok(req("DELETE", U + "/two", headers=H)[2].get("removed") and req("GET", U + "/two", headers=H)[0] == 404 and req("DELETE", U + "/..%2Fx", headers=H)[0] == 404,
+           "skills: removed")
+        for s in req("GET", U, headers=H)[2]["skills"]:
+            req("DELETE", U + "/" + s["id"], headers=H)
+        ok(not list(local_ai_skills.STORE.glob("*.sealed*")), "skills: nothing left behind")
+        P = local_ai_skills.parse_md
+        ok(P("---\r\nname: a\r\ndescription: one\r\n  two\r\n---\r\nB")[0] == {"name": "a", "description": "one two"}
+           and P("---\ndescription: \"a: \\\"b\\\"\"\nname: 'x'\n---\n")[0] == {"name": "x", "description": 'a: "b"'}
+           and P("no header")[0] == {} and P("---\ndescription: |\n  a\n  b\nmetadata:\n  name: not this\n---\nB")[0]["description"] == "a\nb"
+           and "name" not in P("---\nmetadata:\n  name: not this\n---\nB")[0], "skills: headers as people write them")
+    finally:
+        local_ai_skills.API, local_ai_skills.RAW, local_ai_skills.CATALOG, local_ai_skills.MAX_SKILLS = real
+        gh.shutdown()
 
 
 # ---------------------------------------------------------------- main

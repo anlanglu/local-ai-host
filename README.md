@@ -655,6 +655,15 @@ step), an API key/header, or none, and access is read-only or full, per server. 
 connection is sealed to its key. The task gateway adds the credentials, enforces
 read-only, and reaches only public addresses.
 
+Skills (`local_ai_skills.py`): a key's own skills, folders with a `SKILL.md` (the open format). The chat
+page and the app have a menu for them over `/tasks/v1/agent/skills` (`GET`, `POST`; `POST .../look` shows
+what is at a GitHub address; `GET|PUT|DELETE .../<id>`). They are sealed to the key like connections, and
+every agent task of that key gets the switched-on ones in its OpenCode settings folder, where OpenCode's
+own `skill` tool finds them: nothing is sent along by the page, the app, schedules or MCP callers. The
+built-in list is `skills-catalog.json`, made by the maintainer's `testkit/skills/pin.py`; put a skill on
+it only after reading it and seeing it work here (`testkit/skills/try.py`). The host has no Node, LibreOffice
+or pandoc, which rules out Anthropic's Word, PowerPoint and Excel ones as they are.
+
 How to connect each client, and the owner's commands: `TASKS_MCP.md`.
 Security: `SECURITY.md`.
 
@@ -1024,8 +1033,8 @@ Endpoints: `POST /v1/key-requests` (no key; `{name, note, hash}`), `GET|DELETE
 `GET /v1/key-requests` and `POST /v1/key-requests/<id>/approve|decline` (approvers),
 `GET /v1/key[?prev=<sha256 of an old key>]` (name, access, approver; whether that old key was
 this key's before it was replaced), `POST /v1/keys/replace` (`{key}`, sent with the current
-key: the hash is swapped in place, connected MCP servers are re-sealed to the new key
-(`local_ai_connect.rekey`), and the old hash is kept so the old key gets `401 key_replaced`).
+key: the hash is swapped in place, connected MCP servers and skills are re-sealed to the new key
+(`local_ai_connect.rekey`, `local_ai_skills.rekey`), and the old hash is kept so the old key gets `401 key_replaced`).
 Approving gives the access chosen in the page (default: unrestricted, testing, restricted,
 which every key had when requests began). Limits and storage: `SECURITY.md`, "Who sees a key
 when it is made". `router-keys.json` edits by the router and by `key …` take a file lock

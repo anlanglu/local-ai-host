@@ -1,0 +1,285 @@
+{
+ "skills": [
+  {
+   "id": "data-visualization",
+   "title": "Data Visualization",
+   "title_zh": "数据可视化",
+   "about": "Picks the right kind of chart and draws it clearly: labels, colors, readable for everyone.",
+   "about_zh": "选对图表类型，画得清楚：标注、配色，人人都看得懂。",
+   "group": "Charts and Data",
+   "group_zh": "图表与数据",
+   "symbol": "chart.xyaxis.line",
+   "by": "Anthropic",
+   "license": "Apache 2.0",
+   "repo": "anthropics/knowledge-work-plugins",
+   "commit": "cda82fc853026cda5cfac488ea6d931cf5c89859",
+   "path": "data/skills/data-visualization",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 11051,
+     "sha256": "5811e8b3547cda6bc8af118aaf0d7589e8861cdc9facce6372dc78aea99ab87d"
+    }
+   ]
+  },
+  {
+   "id": "build-dashboard",
+   "title": "Dashboard Builder",
+   "title_zh": "仪表盘制作",
+   "about": "Turns numbers into one web page with key figures, charts and filters.",
+   "about_zh": "把数据做成一个网页：关键数字、图表和筛选。",
+   "group": "Charts and Data",
+   "group_zh": "图表与数据",
+   "symbol": "rectangle.3.group",
+   "by": "Anthropic",
+   "license": "Apache 2.0",
+   "repo": "anthropics/knowledge-work-plugins",
+   "commit": "cda82fc853026cda5cfac488ea6d931cf5c89859",
+   "path": "data/skills/build-dashboard",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 26002,
+     "sha256": "6f23faa0b266820a23096f76df9d83e6b67597af4fc8c3306b4eba7e9f409f99"
+    }
+   ]
+  },
+  {
+   "id": "explore-data",
+   "title": "Data Explorer",
+   "title_zh": "数据探查",
+   "about": "Looks through a table you send: what is in it, gaps, duplicates and odd values.",
+   "about_zh": "检查你发来的表格：里面有什么，有没有缺失、重复和异常值。",
+   "group": "Charts and Data",
+   "group_zh": "图表与数据",
+   "symbol": "tablecells",
+   "by": "Anthropic",
+   "license": "Apache 2.0",
+   "repo": "anthropics/knowledge-work-plugins",
+   "commit": "cda82fc853026cda5cfac488ea6d931cf5c89859",
+   "path": "data/skills/explore-data",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 11520,
+     "sha256": "af7590fa616360259da712b5ede5f79b817beb854c47a465f95774354988e8a2"
+    }
+   ]
+  },
+  {
+   "id": "statistical-analysis",
+   "title": "Statistics",
+   "title_zh": "统计分析",
+   "about": "Trends, outliers and whether a difference is real, with the right test.",
+   "about_zh": "趋势、异常值，以及用合适的检验判断差异是否真实。",
+   "group": "Charts and Data",
+   "group_zh": "图表与数据",
+   "symbol": "function",
+   "by": "Anthropic",
+   "license": "Apache 2.0",
+   "repo": "anthropics/knowledge-work-plugins",
+   "commit": "cda82fc853026cda5cfac488ea6d931cf5c89859",
+   "path": "data/skills/statistical-analysis",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 10434,
+     "sha256": "91a15cfc144efffcd622b09827362a73993a3ff30e3a78114801832477c9f8a0"
+    }
+   ]
+  },
+  {
+   "id": "pdf",
+   "title": "PDF",
+   "title_zh": "PDF 文档",
+   "about": "Reads, fills in, joins, splits and makes PDF files.",
+   "about_zh": "读取、填写、合并、拆分和制作 PDF 文件。",
+   "group": "Making Things",
+   "group_zh": "制作",
+   "symbol": "doc.richtext",
+   "by": "Anthropic",
+   "license": "Apache 2.0",
+   "repo": "anthropics/skills",
+   "commit": "719bc4d770751e89b8937629f83a2f87bcdef070",
+   "path": "skills/pdf",
+   "files": [
+    {
+     "path": "FORMS.md",
+     "size": 11857,
+     "sha256": "d5df5757e23634cd8a1a37e092af6c3b3b63afb3fd3ce86337fce9017cc3ee9f"
+    },
+    {
+     "path": "LICENSE.txt",
+     "size": 11357,
+     "sha256": "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd"
+    },
+    {
+     "path": "REFERENCE.md",
+     "size": 16724,
+     "sha256": "07af9a8f59e77e88fe9b238a403348244f38a4771c54911c412716d8f88f0ea9"
+    },
+    {
+     "path": "SKILL.md",
+     "size": 8058,
+     "sha256": "d1c7caf5f35eb7d37877dd7fc33a095037be2b34fb5d2f7f4d43bde3165bb4ee"
+    },
+    {
+     "path": "scripts/check_bounding_boxes.py",
+     "size": 2774,
+     "sha256": "0ced522402dd7b3c82a0be9518cf4e485fa9cc0467d7beab6ddb04cb36fcc3e1"
+    },
+    {
+     "path": "scripts/check_fillable_fields.py",
+     "size": 268,
+     "sha256": "1fe10b9980a5493c9bbec8c20630c603eaa475b45403751c08f26738736647b8"
+    },
+    {
+     "path": "scripts/convert_pdf_to_images.py",
+     "size": 1008,
+     "sha256": "7f58e292a67e18a8ff000d30bad2469389546731f7e8a698cc1d0aed001ea15d"
+    },
+    {
+     "path": "scripts/create_validation_image.py",
+     "size": 1258,
+     "sha256": "8fa9fd7962c9f940045b81cf6b991e7c1057c1838e3f9cc6d305007a222ffebf"
+    },
+    {
+     "path": "scripts/extract_form_field_info.py",
+     "size": 4300,
+     "sha256": "bb235b36f497bbb1c7c6821cecf527bbba7213520de11219da99f7b13a38c109"
+    },
+    {
+     "path": "scripts/extract_form_structure.py",
+     "size": 3945,
+     "sha256": "6814e3fe8f78c2b16d766c132b5a727ff7a31b71d76a7d46bd6e40fe50bc97c5"
+    },
+    {
+     "path": "scripts/fill_fillable_fields.py",
+     "size": 3819,
+     "sha256": "d140872c2e92e41b1e05370ae8d270c5b7f5ebdf55d9905f03bc974a9c708ff5"
+    },
+    {
+     "path": "scripts/fill_pdf_form_with_annotations.py",
+     "size": 3235,
+     "sha256": "8a56e063a49ed53c0b0e1d312ecf8023af76816ed139486ec3b539873de202fd"
+    }
+   ]
+  },
+  {
+   "id": "frontend-design",
+   "title": "Web Page Design",
+   "title_zh": "网页设计",
+   "about": "Web pages with a look of their own instead of the usual template.",
+   "about_zh": "做出有自己风格的网页，而不是千篇一律的模板。",
+   "group": "Making Things",
+   "group_zh": "制作",
+   "symbol": "macwindow",
+   "by": "Anthropic",
+   "license": "Apache 2.0",
+   "repo": "anthropics/skills",
+   "commit": "719bc4d770751e89b8937629f83a2f87bcdef070",
+   "path": "skills/frontend-design",
+   "files": [
+    {
+     "path": "LICENSE.txt",
+     "size": 10174,
+     "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
+    },
+    {
+     "path": "SKILL.md",
+     "size": 9390,
+     "sha256": "d91970639e9f5c37682ac7ab60094d35f1c7c1f38d731bd56396563aee10c1d3"
+    }
+   ]
+  },
+  {
+   "id": "algorithmic-art",
+   "title": "Generative Art",
+   "title_zh": "算法艺术",
+   "about": "Art made with code, as a page with sliders to play with.",
+   "about_zh": "用代码创作艺术，做成可以调节参数的网页。",
+   "group": "Making Things",
+   "group_zh": "制作",
+   "symbol": "paintpalette",
+   "by": "Anthropic",
+   "license": "Apache 2.0",
+   "repo": "anthropics/skills",
+   "commit": "719bc4d770751e89b8937629f83a2f87bcdef070",
+   "path": "skills/algorithmic-art",
+   "files": [
+    {
+     "path": "LICENSE.txt",
+     "size": 11345,
+     "sha256": "bc6b3af2f331cbc7fb0da1344efb2cbe5877a31498b4d70dbc7000f3405a1362"
+    },
+    {
+     "path": "SKILL.md",
+     "size": 19769,
+     "sha256": "3bc4092c09804853186524c826bc0621b940bb6122c05b84496dff95388e6eef"
+    },
+    {
+     "path": "templates/generator_template.js",
+     "size": 7826,
+     "sha256": "9ee0f1da52ef8f7bbfde1917123654880890d43f2d388642d71eab6dd78f94c4"
+    },
+    {
+     "path": "templates/viewer.html",
+     "size": 20844,
+     "sha256": "86c79d7ce97d2599ebe4bd9b97fdeb7295c9d3ed61ceeb513cbe1b2bb5d1ce29"
+    }
+   ]
+  },
+  {
+   "id": "slack-gif-creator",
+   "title": "Animated GIFs",
+   "title_zh": "动图制作",
+   "about": "Small animated GIFs, sized for chat apps.",
+   "about_zh": "制作适合聊天软件的小动图。",
+   "group": "Making Things",
+   "group_zh": "制作",
+   "symbol": "play.rectangle.on.rectangle",
+   "by": "Anthropic",
+   "license": "Apache 2.0",
+   "repo": "anthropics/skills",
+   "commit": "719bc4d770751e89b8937629f83a2f87bcdef070",
+   "path": "skills/slack-gif-creator",
+   "files": [
+    {
+     "path": "LICENSE.txt",
+     "size": 11345,
+     "sha256": "bc6b3af2f331cbc7fb0da1344efb2cbe5877a31498b4d70dbc7000f3405a1362"
+    },
+    {
+     "path": "SKILL.md",
+     "size": 7841,
+     "sha256": "2efca615ce55a3edd8fc05c779068a8085816617991987e446606403cd3abb22"
+    },
+    {
+     "path": "core/easing.py",
+     "size": 6265,
+     "sha256": "60bc943449802541f0f0881a874faa7ef408aaaf0b758fde756664ada7740452"
+    },
+    {
+     "path": "core/frame_composer.py",
+     "size": 4548,
+     "sha256": "a127ea8f2a58893ea10a5c7b5cab4e2010af6515adc538676eb0cc14f5a03985"
+    },
+    {
+     "path": "core/gif_builder.py",
+     "size": 9847,
+     "sha256": "b6f50d738c491ee0438a2e86e897f71cdab9792494ba4605f140befb0bddbf89"
+    },
+    {
+     "path": "core/validators.py",
+     "size": 3785,
+     "sha256": "56bd19e3aae05f8387d78ec8185d6098b3dc909d1fa041211753da37212528a3"
+    },
+    {
+     "path": "requirements.txt",
+     "size": 66,
+     "sha256": "edc7108a0c6b56183566c71ee96830f6dc791e3b41952112d9cb56b33a6bd757"
+    }
+   ]
+  }
+ ]
+}

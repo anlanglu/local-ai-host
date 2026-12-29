@@ -106,6 +106,20 @@ or see it.
 - **Who may connect:** the host owner can narrow it in `~/.local_ai/connections.json`
   (`{"allowed_keys": ["*"]}` means everyone). The admin key never can.
 
+## Skills
+
+A skill teaches your agent one kind of work, like making good charts. Open **Skills** in the web chat
+(beside Tools) or in the app (the + menu, or Settings), and add one:
+
+- **From the list:** skills Anthropic publishes, tried on this host.
+- **From GitHub:** the address of a public repo or of one skill's folder. You see all of it before you add
+  it. Read it: your agent will follow it, also with servers you gave full access.
+- **Your own:** a name, when to use it, and the instructions. You can paste a whole `SKILL.md`.
+
+The agent picks one by itself when a request fits, or when you name it. They work in chats with Tools on, in
+schedules with Tools, in Everything, and for tasks other AI apps delegate with your key. Each can be switched
+off or removed. They are kept on the host, sealed to your key; at most 30, 2 MB each.
+
 ## For the host owner
 
 ```sh

@@ -2367,12 +2367,17 @@ def new_key() -> str:
 
 
 def connections_rekey(old_key: str, new_key: str, commit=None) -> dict:
-    """A key is being replaced: its connected MCP servers move to the new key (local_ai_connect), and
-    its owner stays the same person to their friends (local_ai_friends)."""
+    """A key is being replaced: its connected MCP servers (local_ai_connect) and its skills (local_ai_skills)
+    move to the new key, and its owner stays the same person to their friends (local_ai_friends). One inside
+    the other: the innermost saves the key, and if that fails each puts its own part back."""
     import local_ai_connect
+    import local_ai_skills
+
+    def skills():
+        return local_ai_skills.rekey(old_key, new_key, commit)
     if Handler.friends is None:
-        return local_ai_connect.rekey(old_key, new_key, commit)
-    return local_ai_connect.rekey(old_key, new_key, lambda: Handler.friends.rekey(old_key, new_key, commit))
+        return local_ai_connect.rekey(old_key, new_key, skills)
+    return local_ai_connect.rekey(old_key, new_key, lambda: Handler.friends.rekey(old_key, new_key, skills))
 
 
 def friends_service(folder: Path, store):
@@ -5149,6 +5154,8 @@ def _friends_selftest() -> int:
     import tempfile
     import local_ai_connect
     tmp = Path(tempfile.mkdtemp(prefix="local-ai-friends-test-"))
+    import local_ai_skills
+    skills_store, local_ai_skills.STORE = local_ai_skills.STORE, tmp / "skills"
     saved = KEYS_FILE, local_ai_connect.STORE, local_ai_connect.KEYS_FILE, Handler.friends
     KEYS_FILE = tmp / "router-keys.json"
     local_ai_connect.STORE, local_ai_connect.KEYS_FILE = tmp / "connections", KEYS_FILE
@@ -5323,7 +5330,10 @@ def _friends_selftest() -> int:
         ok(sts[-1] == 429 and len(http("GET", "", ANN)[1]["adding"]) == local_ai_friends.ADDS_OPEN, "nobody is asked all the time")
         # a replaced key: the same person, and nothing has to be locked anew
         ANN2 = new_key()
+        if local_ai_skills.available():
+            local_ai_skills.Skills().add(ANN, {"name": "Reports", "description": "Weekly reports.", "text": "Start with the total."})
         ok(http("POST", "/v1/keys/replace", ANN, {"key": ANN2})[0] == 200, "Ann replaces her key")
+        ok(not local_ai_skills.available() or local_ai_skills.Skills().get(ANN2, "reports")["on"], "her skills go with her")
         ok(http("POST", f"/{ann}/messages", BEN, msg("msg-0005", "Ben", "Ann", b"between"))[0] == 201, "written before she used the new one")
         ok(http("GET", "", ANN)[0] == 401 and http("GET", "", ANN2)[1]["me"] == {"id": ann, "name": "Ann", "pub": pubs["Ann"]}, "she is the same person")
         ok([g["box"] for g in news(ANN2)] == [box(b"lunch"), box(b"yum"), box(b"between")] and b64(raw("GET", f"/files/{s1['id']}/0", ANN2)[1]) == box(b"a picture"),
@@ -5400,6 +5410,7 @@ def _friends_selftest() -> int:
         srv.server_close()
         svc.db.close()
         KEYS_FILE, local_ai_connect.STORE, local_ai_connect.KEYS_FILE, Handler.friends = saved
+        local_ai_skills.STORE = skills_store
         import shutil
         shutil.rmtree(tmp, ignore_errors=True)
     return n
@@ -5413,6 +5424,8 @@ def _keys_selftest() -> int:
     import tempfile
     import local_ai_connect
     tmp = Path(tempfile.mkdtemp(prefix="local-ai-keys-test-"))
+    import local_ai_skills
+    skills_store, local_ai_skills.STORE = local_ai_skills.STORE, tmp / "skills"
     saved = KEYS_FILE, local_ai_connect.STORE, local_ai_connect.KEYS_FILE, local_ai_keys.MAX_PENDING
     KEYS_FILE = tmp / "router-keys.json"
     local_ai_connect.STORE, local_ai_connect.KEYS_FILE = tmp / "connections", KEYS_FILE
@@ -5604,6 +5617,9 @@ def _keys_selftest() -> int:
             svc._save(local_ai_connect.vault.pub_for(FRIEND), local_ai_connect.owner_of(FRIEND),
                       {"id": "home-browser", "name": "Home browser", "url": "https://hb.example/browser/mcp"})
             (tmp / "connections" / (local_ai_connect.owner_of(FRIEND) + ".broken.sealed")).write_bytes(b"damaged")
+            sk = local_ai_skills.Skills()
+            sk.add(FRIEND, {"name": "Reports", "description": "Weekly reports.", "text": "Start with the total."})
+            (tmp / "skills" / (local_ai_connect.owner_of(FRIEND) + ".broken.sealed")).write_bytes(b"damaged")
         NEW = new_key()
         ok(http("POST", "/v1/keys/replace", FRIEND, {"key": "mtr_short"})[0] == 400, "a malformed new key is refused")
         ok(http("POST", "/v1/keys/replace", FRIEND, {"key": OWNER})[0] == 409, "a key already in use is refused")
@@ -5624,6 +5640,19 @@ def _keys_selftest() -> int:
             ok(svc._load(NEW, "home-browser")["name"] == "Home browser"
                and not (tmp / "connections" / (local_ai_connect.owner_of(FRIEND) + ".home-browser.sealed")).exists(),
                "its connection opens with the new key, and the old file is gone")
+            left = [p.name for p in (tmp / "skills").glob("*.sealed")]
+            ok(sk.get(NEW, "reports")["text"] == "Start with the total." and sorted(left) == sorted(
+                [local_ai_connect.owner_of(NEW) + ".reports.sealed", local_ai_connect.owner_of(FRIEND) + ".broken.sealed"]),
+               "its skills too, a damaged one left behind: %s" % left)
+
+            def cannot():
+                raise OSError("disk full")
+            try:
+                connections_rekey(NEW, OWNER, cannot)
+                ok(False, "a key that can't be saved stops the replacement")
+            except OSError:
+                ok(sk.get(NEW, "reports")["on"] and sk.list(OWNER)["skills"] == []
+                   and svc._load(NEW, "home-browser")["name"] == "Home browser", "a key that can't be saved: everything stays as it was")
             # a token refresh in another process holds the connection: the replace waits for it
             NEW2 = new_key()
             done = []
@@ -5651,6 +5680,7 @@ def _keys_selftest() -> int:
     finally:
         srv.shutdown()
         KEYS_FILE, local_ai_connect.STORE, local_ai_connect.KEYS_FILE, local_ai_keys.MAX_PENDING = saved
+        local_ai_skills.STORE = skills_store
         import shutil
         shutil.rmtree(tmp, ignore_errors=True)
     return n

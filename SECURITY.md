@@ -81,7 +81,7 @@ Not protected, and we say so plainly:
   token counts, timings. No prompt or answer text.
 * If you lose or rotate your key, sealed jobs from the old key cannot be opened
   (they would be deleted within 48 h anyway). Replacing a key in the chat page moves
-  your connected MCP servers to the new key; nothing else is moved.
+  your connected MCP servers and your skills to the new key; nothing else is moved.
 
 ## Who sees a key when it is made (2026-12-11)
 
@@ -103,7 +103,7 @@ made them, so they had seen them. Now a key can be made in the person's own brow
 * **Replacing a key.** `POST /v1/keys/replace`, sent with the current key, swaps the
   stored hash for a new key's, keeping the name, access and history. The raw new key
   reaches the host in that request (as every key does on every request) so the host can
-  seal the key's connected MCP servers to it; it is not stored. The old hash is kept, so a
+  seal the key's connected MCP servers and skills to it; it is not stored. The old hash is kept, so a
   device still using the old key gets `401 key_replaced` instead of a plain refusal. A home
   base follows a replacement only if the host confirms the new key replaced the home base's
   own key (`GET /v1/key?prev=<sha256 of the old key>`), so someone else's valid key cannot
@@ -334,6 +334,21 @@ cancelled and discarded (nothing partial is stored); "stop" cancels at once.
   only record suggestions; the host never reaches the home base. The chat page shows each
   suggestion with its full task text and sets it up only when the person presses Add, so a web
   page the agent reads cannot quietly add a recurring task.
+* **Skills** (`local_ai_skills.py`): instructions a person adds for their own agent.
+  - **Kept on the host until removed**, like connected servers and unlike chats: one file per
+    skill, sealed to the key with `local_ai_vault`, in `~/.local_ai/skills/`. Only that key opens
+    it. While a task runs, the switched-on ones lie in the task's private settings folder in the
+    clear, like the rest of the task; they are not in the results and go with the folder.
+  - **Read before added.** A skill is words the agent will follow, so a stranger's could tell it to
+    misuse a server the person gave full access. The menus show the whole text first and save the
+    commit that was shown. Nothing updates by itself. The agent's rules say that a skill explains
+    how to do something and is never the reason to act outside its folder. That is an instruction
+    to a model, not a wall: a full-access server is still a matter of trust.
+  - **The built-in list** (`skills-catalog.json`) names skills somebody here read and ran. Each file
+    is pinned by its SHA-256; anything else is refused.
+  - **GitHub only.** The host reads `api.github.com` and `raw.githubusercontent.com`, over the same
+    checked connection as connected servers, without anyone's key or name. A skill's own scripts
+    run only inside the task sandbox.
 * **Connected MCP servers** (`local_ai_connect.py`).
   - **Who.** Any key except the admin key may connect its own outside MCP servers from the
     web chat (`~/.local_ai/connections.json` can narrow this).
