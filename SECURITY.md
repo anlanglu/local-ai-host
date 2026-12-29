@@ -419,13 +419,24 @@ cancelled and discarded (nothing partial is stored); "stop" cancels at once.
 * **Not protected:** the same as for background chat jobs. Also, a token
   copied out of an app can start tasks as that person until it expires.
 
-## Home-base health snapshots (iOS app)
+## Apple Health (iOS app and home base)
 
-The iOS app can upload one Apple Health snapshot per day at midnight to the person's own
-home base. It reads the previous calendar day's steps, active energy, eaten energy, newest
-weight and recent workouts. The home base keeps about a month per person, sealed with that
-person's key when the home base is shared. It does not keep a separate health database on
-the shared host.
+**Reading.** The iOS app sends the person's own home base each day's numbers: steps, energy, exercise,
+sleep, resting heart rate and its variability, weight, body fat, food and workouts, as far as the person
+allowed the app to read them. The home base keeps about a month per person, sealed with that person's key
+when the home base is shared. There is no health database on the shared host.
+
+An agent task started from a chat that health data goes into (chosen in the app, else a chat about health)
+carries those days and what was logged in the request (`health`), for the agent's `health` tools
+(`local_ai_health.py`). They are in the task's memory while it runs, never in its files, and go to no
+delegated (MCP) task. What the agent repeats in its answer is in the sealed result, like any answer.
+
+**Writing.** The host can't reach Apple Health. The agent's `health_log`, `health_weight` and
+`health_remove` only record what to change; the sealed result carries it to whoever started the task, the
+home base keeps it (`health/log.json`, sealed like the snapshots, 400 days), and the person's iPhone
+writes it. The app changes and removes only what it added itself; each entry shows under its reply with
+Undo. To wake the app, the home base sends a silent push through Apple with nothing in it but that there
+is something to fetch.
 
 When a schedule runs, the home base includes the newest snapshot in the request's system
 context, labelled as a stored daily upload rather than a live reading. That context is sent

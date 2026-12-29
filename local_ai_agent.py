@@ -97,6 +97,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional
 
+import local_ai_health
 import local_ai_skills
 
 try:
@@ -561,8 +562,9 @@ def sched_call(t, name: str, args: dict) -> tuple:
                   "briefly what you suggest.", False)
 
 
-def sched_rpc(t, m) -> Optional[dict]:
-    """A JSON-RPC message to the schedules MCP server; None for a notification."""
+def own_rpc(server: str, t, m) -> Optional[dict]:
+    """A JSON-RPC message to one of the gateway's own MCP servers (schedules, health); None for a notification."""
+    tools, call = OWN_TOOLS[server]
     if not isinstance(m, dict) or not isinstance(m.get("method"), str):
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request"}}
     rid, method, params = m.get("id"), m["method"], m.get("params") or {}
@@ -571,17 +573,21 @@ def sched_rpc(t, m) -> Optional[dict]:
     if method == "initialize":
         res = {"protocolVersion": str((params or {}).get("protocolVersion") or "2025-06-18"),
                "capabilities": {"tools": {"listChanged": False}},
-               "serverInfo": {"name": "schedules", "version": "1.0"}}
+               "serverInfo": {"name": server, "version": "1.0"}}
     elif method == "ping":
         res = {}
     elif method == "tools/list":
-        res = {"tools": SCHED_TOOLS}
+        res = {"tools": tools}
     elif method == "tools/call":
-        text, err = sched_call(t, str((params or {}).get("name") or ""), (params or {}).get("arguments") or {})
+        text, err = call(t, str((params or {}).get("name") or ""), (params or {}).get("arguments") or {})
         res = {"content": [{"type": "text", "text": text}], "isError": err}
     else:
         return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "unknown method " + method}}
     return {"jsonrpc": "2.0", "id": rid, "result": res}
+
+
+# the servers the gateway answers itself, for tasks whose caller sent what they work on
+OWN_TOOLS = {"schedules": (SCHED_TOOLS, sched_call), "health": (local_ai_health.TOOLS, local_ai_health.call)}
 
 COMFY_RULES = """
 ## ComfyUI (image, edit, upscale, video and audio workflows)
@@ -722,6 +728,8 @@ class Task:
         self.sched: Optional[dict] = None   # the person's home base (sched_conf): schedules tools on
         self.sched_ops: list = []           # what the schedules tools recorded (see sched_call)
         self.sched_read: set = set()        # schedules whose whole task it has read, by lower-case name
+        self.health: Optional[dict] = None  # the person's Apple Health (local_ai_health.conf): health tools on
+        self.health_ops: list = []          # what the health tools recorded, for their iPhone
         self.start_files: dict = {}         # path -> sha256 of what the folder held at the start
         self.minutes = minutes
         self.started: Optional[float] = None
@@ -885,8 +893,9 @@ class AgentRunner:
 
     def recover(self) -> None:
         """At start-up: running tasks died with the old process (their key was only in
-        memory), so mark them failed, delete their folders and any leftover processes."""
-        sweep_processes(ID_PREFIX)
+        memory), so mark them failed, delete their folders and any leftover processes. Only its own:
+        a second server on this machine (a test, with folders of its own) must not end the first one's
+        tasks (2026-12-29: one was started 4 seconds after a live task had finished)."""
         for d in STORE.glob(ID_PREFIX + "*"):
             meta = self._meta(d.name)
             if meta and meta.get("status") in PENDING:
@@ -894,6 +903,7 @@ class AgentRunner:
                             error="interrupted by a restart of the task server")
                 self._write_meta(meta)
         for d in WORK_ROOT.glob(ID_PREFIX + "*"):
+            sweep_processes(d.name)
             shutil.rmtree(d, ignore_errors=True)
 
     def _prune_loop(self) -> None:
@@ -924,7 +934,7 @@ class AgentRunner:
               inherit: Optional[list] = None, session: str = "",
               audience: str = "agent", connections: Optional[list] = None,
               vision: bool = True, sched: Optional[dict] = None,
-              effort: str = "", skills: Optional[list] = None) -> Task:
+              effort: str = "", skills: Optional[list] = None, health: Optional[dict] = None) -> Task:
         why = self.available()
         if why:
             raise AgentError(503, "agent tasks are unavailable: " + why)
@@ -959,6 +969,7 @@ class AgentRunner:
             t.effort = effort if isinstance(effort, str) and EFFORT_RE.match(effort) else ""
             # schedules only for a person in the web chat whose page names a home base
             t.sched = sched_conf(sched) if t.audience == "person" else None
+            t.health = local_ai_health.conf(health) if t.audience == "person" else None
             for c in connections or []:
                 cid = c.get("id") if isinstance(c, dict) else c
                 if isinstance(cid, str) and re.match(r"^[a-z0-9][a-z0-9-]{0,39}$", cid) and cid != "comfyui":
@@ -1141,6 +1152,7 @@ class AgentRunner:
                 f"{t.conn_info[c]['name']} ({'full access' if t.conn_info[c]['access'] == 'full' else 'read-only'})"
                 for c in t.connections)) if t.connections else "")
             + (sched_rules(t.sched) if t.sched else "")
+            + (local_ai_health.rules(t.health) if t.health else "")
             + (SKILLS_RULES.format(names=", ".join(s["id"] for s in skills)) if skills else ""))
         local_ai_skills.write_into(t.ws / "home/.config/opencode", skills or [])
         (t.ws / "profile.sb").write_text(profile(t.ws.resolve(), t.oc_port, GATEWAY_PORT))
@@ -1198,9 +1210,9 @@ class AgentRunner:
                 "type": "remote", "url": f"http://127.0.0.1:{GATEWAY_PORT}/connect/{c}/mcp",
                 "oauth": False, "headers": {"Authorization": f"Bearer {t.token}"},
                 "timeout": {"startup": 60000, "catalog": 60000, "execution": 120000}}
-        if t.sched:   # answered by the gateway itself (sched_rpc)
-            servers["schedules"] = {
-                "type": "remote", "url": f"http://127.0.0.1:{GATEWAY_PORT}/sched/mcp",
+        for name in (n for n, on in (("schedules", t.sched), ("health", t.health)) if on):   # answered by the gateway (own_rpc)
+            servers[name] = {
+                "type": "remote", "url": f"http://127.0.0.1:{GATEWAY_PORT}/own/{name}/mcp",
                 "oauth": False, "headers": {"Authorization": f"Bearer {t.token}"},
                 "timeout": {"startup": 30000, "catalog": 30000, "execution": 30000}}
         if servers:
@@ -1368,7 +1380,7 @@ class AgentRunner:
                           "steps": t.steps, "tokens": t.tokens, "files": files,
                           "skipped_files": skipped,
                           "tools": [{"tool": a, "input": b, "status": c} for a, b, c in t.tools[-200:]],
-                          "schedules": list(t.sched_ops)}
+                          "schedules": list(t.sched_ops), "health": list(t.health_ops)}
             sealed_result = vault.seal(pub, json.dumps(result).encode(), f"agent-result:{t.id}".encode())
             d = self._dir(t.id)
             d.mkdir(mode=0o700, exist_ok=True)
@@ -1933,15 +1945,16 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 t.call_ended(call)
             conn.close()
 
-    def _sched(self) -> None:
-        """The schedules MCP server (streamable HTTP, JSON answers), for this task only."""
+    def _own(self) -> None:
+        """The schedules or health MCP server (streamable HTTP, JSON answers), for this task only."""
+        server = self.path.split("/")[2]
         raw = self.headers.get("Authorization") or ""
         token = raw[7:].strip() if raw[:7].lower() == "bearer " else ""
         t = self.runner.task_for_token(token)
         if t is None:
             return self._plain(401, "unknown or finished agent task")
-        if not t.sched:
-            return self._plain(403, "this task has no home base to schedule on")
+        if server not in OWN_TOOLS or not (t.sched if server == "schedules" else t.health):
+            return self._plain(403, "this task has no such tools")
         if self.command != "POST":
             return self._plain(405, "POST only", {"Allow": "POST"})
         n = int(self.headers.get("Content-Length") or 0)
@@ -1951,8 +1964,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
             msg = json.loads(self.rfile.read(n) or b"null")
         except ValueError:
             msg = None
-        out = ([r for r in (sched_rpc(t, x) for x in msg) if r is not None] or None) if isinstance(msg, list) \
-            else sched_rpc(t, msg)
+        out = ([r for r in (own_rpc(server, t, x) for x in msg) if r is not None] or None) if isinstance(msg, list) \
+            else own_rpc(server, t, msg)
         if out is None:
             self.send_response(202)
             self.send_header("Content-Length", "0")
@@ -1970,7 +1983,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         self.close_connection = True
         if isinstance(msg, dict) and msg.get("method") == "tools/call":
             with t.lock:
-                t.tools.append(("schedules_" + str((msg.get("params") or {}).get("name") or "")[:40],
+                t.tools.append((server + "_" + str((msg.get("params") or {}).get("name") or "")[:40],
                                 "", "completed"))
 
     def _connect(self) -> None:
@@ -2097,8 +2110,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 self._comfy()
             elif self.path.startswith("/connect/"):
                 self._connect()
-            elif self.path == "/sched/mcp":
-                self._sched()
+            elif re.fullmatch(r"/own/[a-z]+/mcp", self.path):
+                self._own()
             elif self.path.startswith("/"):
                 self._model()
             else:

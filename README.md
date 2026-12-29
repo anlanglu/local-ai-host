@@ -623,7 +623,7 @@ MCP clients hand tasks to an agent on the host's models at
   memory. The log and the result say how long a task waited.
   In the web chat, when the person has a home base, the page sends its time zone and
   schedules (`schedules` in the task request) and the agent also gets a `schedules` MCP
-  server on the gateway (`/sched/mcp`, answered in `local_ai_agent.sched_rpc`):
+  server on the gateway (`/own/schedules/mcp`, answered in `local_ai_agent.own_rpc`):
   `schedule_add`, `schedule_remove`, `schedule_list`. The host cannot reach the home base,
   so these only record what to set up (checked as the home base would, at most 5 adds and 5
   removals); the result's `schedules` carries them, and the chat page shows each with Add
@@ -634,6 +634,13 @@ MCP clients hand tasks to an agent on the host's models at
   `schedule_add` takes `quiet`
   (2026-12-19) for a check that should only post when a run finds or does something; the
   home base does the rest (client `MEMORY_AND_SCHEDULES.md`, "Quiet checks").
+  In the same way (2026-12-29) a task from a chat that health data goes into carries the
+  person's last days from Apple Health and what was logged (`health` in the request), and the
+  agent gets a `health` server (`local_ai_health.py`): `health_read`, `health_log`,
+  `health_weight`, `health_remove`. The result's `health` lists what to change; the person's
+  iPhone writes it. An entry is known by its day and name, so logging it again replaces it, and
+  a "Day total" takes the place of that day's meals. `write: false` in the request (no iPhone of
+  theirs may write) leaves only `health_read`. A real-model test: `testkit/healthlog`.
 - **Text mode.** One background chat job (above).
 
 Callers sign in with `Authorization: Bearer <key>` or with OAuth 2.1 (DCR +
@@ -644,7 +651,7 @@ behind three Funnel routes: `/tasks` and the two OAuth `/.well-known/` paths at
 the root, because `/` is the router's.
 
 Tests:
-- `/usr/bin/python3 local-ai-tasks-mcp.py selftest` (161 checks, fake router, fake
+- `/usr/bin/python3 local-ai-tasks-mcp.py selftest` (208 checks, fake router, fake
   ComfyUI and fake OpenCode in the real sandbox).
 - `/usr/bin/python3 local_ai_agent.py sandbox-check` (33 escape and refusal checks
   on the live machine; re-run after macOS or OpenCode updates).

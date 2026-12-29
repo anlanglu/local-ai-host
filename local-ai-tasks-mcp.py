@@ -73,6 +73,7 @@ from typing import Optional
 
 import local_ai_agent
 import local_ai_connect
+import local_ai_health
 import local_ai_skills
 
 try:
@@ -761,6 +762,7 @@ class Tools:
                                       connections=self.app.connect.connected(key, model),
                                       vision=cat.get("vision", True),
                                       sched=args.get("schedules") if audience == "person" else None,
+                                      health=args.get("health") if audience == "person" else None,
                                       effort=str(args.get("effort") or "").strip().lower(),
                                       skills=self.app.skills.active(key))
         except local_ai_agent.AgentError as exc:
@@ -1453,6 +1455,9 @@ class Handler(BaseHTTPRequestHandler):
                                         # the page may send `schedules` (its home base): the agent
                                         # gets the schedules tools (local_ai_agent.SCHED_RULES)
                                         "schedules": True,
+                                        # ... and `health`, the person's Apple Health days: the agent reads them
+                                        # and logs meals and weights for their iPhone (local_ai_health.py)
+                                        "health": True,
                                         # ... and `effort`, how hard the model thinks (with_effort)
                                         "effort": True,
                                         # ... and has a Skills menu (local_ai_skills.py)
@@ -1913,7 +1918,7 @@ if "CLONE" in msg:
     open("mine.png", "wb").write(png)
 ev("tool_use", messageID="m1", tool="write", state={"status": "completed", "input": {"filePath": "out.txt"}})
 ev("step_finish", messageID="m1", reason="tool-calls", tokens={"input": 10, "output": 5, "cache": {"read": 0}})
-servers = {k: v for k, v in (((cfg.get("mcp") or {}).get("servers")) or {}).items() if k not in ("comfyui", "schedules")}
+servers = {k: v for k, v in (((cfg.get("mcp") or {}).get("servers")) or {}).items() if k not in ("comfyui", "schedules", "health")}
 rules_txt = open(os.environ["HOME"] + "/.config/opencode/AGENTS.md").read()
 sch = ((cfg.get("mcp") or {}).get("servers") or {}).get("schedules")
 snote = ""
@@ -1942,6 +1947,17 @@ if sch:
         "set quiet=true" in rules_txt,
         "- Old one (daily 06:00, tools, results come to this chat): Ask what I had for breakfast and log it. xxx" in rules_txt
         and "x…" in rules_txt and "x" * 140 not in rules_txt)
+hs = ((cfg.get("mcp") or {}).get("servers") or {}).get("health")
+if hs:
+    def hrpc(method, params, i):
+        r = urllib.request.Request(hs["url"], data=json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}).encode(),
+                                   headers=dict(hs["headers"], **{"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}))
+        return json.loads(urllib.request.urlopen(r, timeout=30).read())["result"]
+    lunch = {"date": "2026-12-28", "name": "Lunch", "time": "12:40", "calories": 640, "protein_g": 45}
+    snote += " HEALTH %s %s rules=%s | %s | %s" % (
+        hrpc("initialize", {}, 1)["serverInfo"]["name"], ",".join(t["name"] for t in hrpc("tools/list", {}, 2)["tools"]),
+        "## Apple Health" in rules_txt, hrpc("tools/call", {"name": "health_log", "arguments": {"entries": [lunch]}}, 3)["content"][0]["text"],
+        hrpc("tools/call", {"name": "health_read", "arguments": {}}, 4)["content"][0]["text"])
 bnote = "" if servers else " NO BROKER"
 sk = os.environ["HOME"] + "/.config/opencode/skills"        # the person's skills, as OpenCode would find them
 knote = ""
@@ -2821,6 +2837,8 @@ def selftest() -> None:  # noqa: C901 - one linear script
             req("DELETE", f"/tasks/v1/agent/tasks/{x}", headers=H)
 
         _skills_selftest(ok, req, tool, good, other)
+        _health_selftest(ok, req, tool, good)
+        _recover_selftest(ok, srv.RequestHandlerClass.app.agents)
 
         # connected MCP servers: any address, any key, sealed to the key, access per connection
         import local_ai_vault
@@ -3097,6 +3115,96 @@ def selftest() -> None:  # noqa: C901 - one linear script
     import shutil
     shutil.rmtree(agent_tmp, ignore_errors=True)
     print(f"selftest ok: {checks[0]} checks" + ("" if agent_on else " (agent mode skipped: not macOS)"))
+
+
+def _recover_selftest(ok, runner) -> None:
+    """A starting server ends what its own last run left behind, and leaves another server's tasks alone."""
+    mine, swept, real = local_ai_agent.ID_PREFIX + "left0behind", [], local_ai_agent.sweep_processes
+    (local_ai_agent.WORK_ROOT / mine).mkdir(parents=True)
+    local_ai_agent.sweep_processes = swept.append
+    try:
+        runner.recover()
+    finally:
+        local_ai_agent.sweep_processes = real
+    ok(mine in swept and local_ai_agent.ID_PREFIX not in swept and not (local_ai_agent.WORK_ROOT / mine).exists(),
+       "start-up: only the tasks whose folders are here are ended, not every agent task on the machine: %s" % swept)
+
+
+def _health_selftest(ok, req, tool, good: str) -> None:
+    """Apple Health: what the agent may read, and what it logs for the person's iPhone (local_ai_health.py)."""
+    import types
+    h = local_ai_health
+    sent = {"today": "2026-12-28", "write": True,
+            "days": [{"date": "2026-12-28", "at": 9, "steps": 4321, "weight_kg": 80.25, "sleep_h": 7.5, "mystery": 3, "workouts": ["Tennis 60 min"]},
+                     {"date": "2026-12-20", "steps": 100, "eaten_kcal": None, "protein_g": 88}, {"date": "bad"}, 7],
+            "entries": [{"date": "2026-12-28", "name": "Breakfast", "time": "08:10", "values": {"calories": 420, "x": 1}, "state": "done"},
+                        {"date": "2026-12-27", "name": "Day total", "values": {"calories": 1900}, "state": "held", "why": "it already has 640 kcal"},
+                        {"date": "2026-12-01", "name": "Day total", "values": {"calories": 1500}, "state": "done"}]}
+
+    def task(**change):
+        return types.SimpleNamespace(health=h.conf(dict(sent, **change)), health_ops=[], lock=threading.Lock())
+    t = task()
+    do = lambda tool_, **a: h.call(t, tool_, a)
+    log = lambda *entries: do("health_log", entries=list(entries))
+    lunch = {"date": "2026-12-28", "name": "Lunch", "time": "9:05", "what": "chicken bowl", "calories": "640", "protein_g": 45}
+    text, err = log(lunch)
+    ok(not err and "Logged: 2026-12-28 Lunch: 640 kcal, 45 g protein" in text and t.health_ops[0]["time"] == "09:05"
+       and t.health_ops[0]["values"] == {"calories": 640.0, "protein_g": 45.0} and t.health_ops[0]["at"] > 1.7e12,
+       "health: a meal is recorded for the iPhone: %s" % text)
+    first = t.health_ops[0]["at"]
+    text, err = log(dict(lunch, name="lunch ", calories=700))
+    ok(not err and "(was 640 kcal, 45 g protein)" in text and len(t.health_ops) == 1 and t.health_ops[0]["at"] > first,
+       "health: the same day and name again replaces it: %s" % text)
+    bad = [log({"date": "2026-12-29", "name": "Lunch", "calories": 1}), log({"date": "2026-02-30", "name": "Lunch", "calories": 1}),
+           log({"date": "2026-12-28", "name": "Tea"}), log({"date": "2026-12-28", "name": "Tea", "calories": -5}),
+           log({"date": "2026-12-28", "name": "Tea", "calories": 0}), log({"date": "2026-12-28", "name": "Weight", "calories": 5}),
+           log({"date": "2026-12-28", "name": "Tea", "time": "25:00", "calories": 5}), log("x"), do("health_log"), do("health_weight", date="2026-12-28"),
+           do("health_weight", date="2026-12-28", kg=8000), do("health_remove", date="2026-12-28", name="Dinner"), do("nope")]
+    ok(all(e for _, e in bad) and len(t.health_ops) == 1 and "has not happened yet" in bad[0][0] and "nothing called Dinner" in bad[11][0],
+       "health: a day to come, a made-up date, no amount, a bad time or weight are refused: %s" % [b[0] for b in bad if not b[1]])
+    text, err = log({"date": "2026-12-27", "name": "Dinner", "calories": 500}, {"date": "2026-12-26", "name": "total", "calories": 1800})
+    ok(not err and "2026-12-26 Day total: 1800 kcal" in text and 'NOT logged: 2026-12-27 Dinner: that day already has a "Day total"' in text,
+       "health: a meal on a day that has its total would count twice; the rest of the call goes in: %s" % text)
+    text, err = log({"date": "2026-12-28", "name": "Day total", "calories": 1700})
+    ok(not err and "in place of that day's Breakfast, lunch" in text
+       and [(o["op"], o["date"], o["name"]) for o in t.health_ops if o["date"] == "2026-12-28"]
+       == [("remove", "2026-12-28", "Breakfast"), ("remove", "2026-12-28", "lunch"), ("log", "2026-12-28", "Day total")]
+       and [o["at"] for o in t.health_ops] == sorted({o["at"] for o in t.health_ops}),
+       "health: a day's total takes the place of its meals: %s" % text)
+    text, err = do("health_weight", date="2026-12-28", lb=177)
+    ok(not err and t.health_ops[-1]["kg"] == 80.29 and t.health_ops[-1]["name"] == "Weight", "health: pounds become kilograms")
+    ok("Taken out: 2026-12-28 Weight" in do("health_remove", date="2026-12-28", name="weight")[0] and t.health_ops[-1]["op"] == "remove",
+       "health: taken out again")
+    text = do("health_read")[0]
+    ok("2026-12-28 (so far): steps 4321; weight 80.2 kg; asleep 7.5 h; mystery 3; workouts: Tennis 60 min" in text and "2026-12-20" not in text
+       and "2026-12-27 Day total: 1900 kcal (not added: it already has 640 kcal)" in text and "2026-12-28 Day total: 1700 kcal (waiting for the iPhone)" in text,
+       "health: a week of numbers and what was logged, with how it stands: %s" % text)
+    text = do("health_read", **{"from": "2026-12-01", "to": "2026-12-20"})[0]
+    ok("2026-12-20: steps 100; protein 88 g" in text and "Earlier than 2026-12-20 isn't here" in text and "2026-12-01 Day total" in text,
+       "health: an earlier range, and where it ends")
+    r = h.rules(h.conf(sent))
+    ok("Today is 2026-12-28" in r and "2026-12-20 to 2026-12-28" in r and "Breakfast 08:10: 420 kcal (in Apple Health)" in r and "2026-12-01" not in r
+       and "never both" in r, "health: the rules name the day, the span and what is logged since yesterday")
+    t = task(write=False)
+    ok(do("health_log", entries=[lunch])[1] and "can't add anything to Apple Health" in h.rules(t.health) and "never both" not in h.rules(t.health)
+       and not do("health_read")[1], "health: with no iPhone that may write, it can only read, and says so")
+    ok(h.conf(None) is None and h.conf([]) is None and h.conf({"days": "x", "entries": 5})["days"] == [], "health: odd input")
+    H = {"Authorization": "Bearer " + good}
+    ok(req("GET", "/tasks/v1/agent/info", headers=H)[2].get("health") is True, "health: the host offers it")
+    for body, want in (({"task": "I had lunch", "health": sent}, True), ({"task": "I had lunch"}, False)):
+        _, _, v = req("POST", "/tasks/v1/agent/tasks", body, headers=H)
+        for _ in range(30):
+            _, _, v = req("GET", "/tasks/v1/agent/tasks/%s?wait=5" % v["id"], headers=H)
+            if v.get("status") not in ("starting", "running"):
+                break
+        _, _, res = req("GET", "/tasks/v1/agent/tasks/%s/result" % v["id"], headers=H)
+        a, ops = res.get("answer", ""), res.get("health")
+        ok(("HEALTH health health_log,health_weight,health_remove,health_read rules=True | Logged: 2026-12-28 Lunch" in a
+            and "steps 4321" in a and [o["name"] for o in ops] == ["Lunch"] and any(x["tool"] == "health_health_log" for x in res["tools"])) if want
+           else "HEALTH" not in a and ops == [], "health: through the real sandbox, %s: %s" % ("sent along" if want else "not sent", a[-200:]))
+        req("DELETE", "/tasks/v1/agent/tasks/%s" % v["id"], headers=H)
+    text, err = tool(good, "delegate_task", {"task": "an MCP caller", "health": sent, "wait_seconds": 60})
+    ok(not err and "HEALTH" not in text, "health: never for an MCP caller")
 
 
 def _skills_selftest(ok, req, tool, good: str, other: str) -> None:
