@@ -1,0 +1,63 @@
+Mistral 5 Nano (mistral_large5) looks at pictures one at a time (Local AI host, 2026-12-29): for
+oMLX 0.8.8 only. This is oMLX's own fix (PR #6900, commit 67a25f7c, in 0.8.9 and later; the test
+file is left out). After an update to 0.8.9+ it isn't needed; reinstalling 0.8.8 loses it. Apply:
+
+  cd /opt/homebrew/opt/omlx/libexec/lib/python3.11/site-packages
+  patch -p1 --dry-run < ~/repos/local-ai-host/patches/omlx-0.8.8-mistral-pictures.patch   # then without --dry-run
+
+and reload Mistral (it takes the new code at its next start). The original file is in
+~/.local_ai/omlx-patches/ on the host.
+
+Why: pictures of the same size went through the vision tower as one sequence with a full patches x
+patches mask, so memory grew with the square of their number: 16 pictures needed ~35-40 GB more for a
+moment, Metal refused, OpenCode sent the request again and again, and once the 95 GB guard stopped
+somebody else's reply. One at a time it stays under 3 GB for any number.
+
+diff --git a/omlx/patches/mistral_large5/model.py b/omlx/patches/mistral_large5/model.py
+index d1dc205eeb..36ee5b9ce7 100644
+--- a/omlx/patches/mistral_large5/model.py
++++ b/omlx/patches/mistral_large5/model.py
+@@ -77,35 +77,20 @@ def get_input_embeddings(
+         cached = kwargs.get("cached_image_features")
+         if cached is not None:
+             image_features = cached
+-        elif isinstance(pixel_values, list):
++        else:
++            if not isinstance(pixel_values, list) and pixel_values.ndim == 3:
++                pixel_values = pixel_values[None, ...]
+             feats_list: list[mx.array] = []
+-            for idx_img, pv in enumerate(pixel_values):
++            for pv, size in zip(pixel_values, image_sizes, strict=True):
+                 pv_arr = mx.array(pv)
+                 if pv_arr.ndim == 3:
+                     pv_arr = pv_arr[None, ...]
+-                sz = [image_sizes[idx_img]] if image_sizes is not None else None
+-                *_, hidden_states = self.vision_tower(
+-                    pv_arr.transpose(0, 2, 3, 1),
+-                    output_hidden_states=True,
+-                    image_sizes=sz,
++                selected, _ = self.vision_tower(
++                    pv_arr.transpose(0, 2, 3, 1), image_sizes=[size]
+                 )
+-                selected = hidden_states[-1]
+-                if selected.ndim == 3 and selected.shape[0] == 1:
+-                    selected = selected.squeeze(0)
+-                feats_list.append(self.multi_modal_projector(selected, sz))
++                feats_list.append(self.multi_modal_projector(selected, [size]))
++                mx.eval(feats_list[-1])
+             image_features = mx.concatenate(feats_list, axis=0)
+-        else:
+-            if pixel_values.ndim == 3:
+-                pixel_values = pixel_values[None, ...]
+-            *_, hidden_states = self.vision_tower(
+-                pixel_values.transpose(0, 2, 3, 1),
+-                output_hidden_states=True,
+-                image_sizes=image_sizes,
+-            )
+-            selected = hidden_states[-1]
+-            if selected.ndim == 3 and selected.shape[0] == 1:
+-                selected = selected.squeeze(0)
+-            image_features = self.multi_modal_projector(selected, image_sizes)
+ 
+         merged = self._merge_image_features(
+             self.config.image_token_index,

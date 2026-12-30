@@ -381,6 +381,18 @@ on vs off: prose ~98-108 vs 72 tok/s, short 156 vs 73, after 30k 126 vs 68; four
 tok/s in total. Conf: BASE 66.5, KV 12 (fit.py), window 458752 (set by prefill time: ~215 s cold,
 inside the router's 300 s), guard 95, MTP on. It runs beside small leases only (66.5 + 32 > 94).
 
+**Many pictures (2026-12-29).** oMLX 0.8.8 sent all same-size pictures of a request through the vision
+tower at once, with a mask that grows with the square of their number: 16 needed ~35-40 GB more for a
+moment and failed ("Insufficient Memory", 57 times that day as OpenCode retried), and once the guard
+stopped somebody else's reply beside them. The host carries oMLX's own fix from 0.8.9 (PR #6900) as
+`patches/omlx-0.8.8-mistral-pictures.patch`: one picture at a time. **Drop it at the update to 0.8.9+; put
+it back after a reinstall of 0.8.8.** Before and after on readable test pictures (code, color, shape, count):
+all right both times (27 before, up to 24 in one request after); 8 pictures 28.8 s and a 77 GB peak ->
+11.9 s and 65 GB, 24 pictures 36.5 s and 68 GB; 16 of 1540x1540 beside a long text reply 71.5 GB. The
+encoder's output with one picture is identical; with several it differs by bf16 rounding (either way is
+equally far from full precision). Still so: every message encodes the chat's older pictures again
+(~1-2 s each) until an oMLX release has PR #6935.
+
 ### Image generation (retired 2026-12-19)
 
 The host's own image service (`local-ai-image-service.py` on 8006, Funnel `/image`, launchd
