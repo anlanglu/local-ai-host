@@ -87,6 +87,18 @@ MLX_LOCK_FILE = HOME / ".local_ai" / "mlx-generation.lock"
 LOCK_WAIT_TIMEOUT_S = 10 * 3600
 
 
+
+def timeout_message(pipeline: str) -> str:
+    """What a job stopped by the time limit tells its sender. The time grows with about the square
+    of how much shape the picture has, so the same request would only run out of time again (on
+    2026-12-30 one was sent three times and took an hour each time). No full stop: clients add one."""
+    advice = ("use a simpler picture (one object, no background)" if pipeline == "512" else
+              "use pipeline_type 512, or a simpler picture (one object, no background)")
+    return (f"stopped at the {GENERATION_TIMEOUT_S // 60}-minute limit. The picture probably has too "
+            f"much detail for pipeline_type {pipeline}. Don't send the same request again, it would "
+            f"most likely stop the same way: {advice}")
+
+
 # ---------------------------------------------------------------------------
 # API keys (same two layers as local-ai-router.py: hashed remote keys + an
 # admin key; both live outside the repo and are never logged).
@@ -449,7 +461,7 @@ class JobStore:
                 timeout=GENERATION_TIMEOUT_S, cwd=str(d),
             )
         except subprocess.TimeoutExpired:
-            fail(f"generation timed out after {GENERATION_TIMEOUT_S}s")
+            fail(timeout_message(data["pipeline_type"]))
             return
         except OSError as exc:
             fail(f"could not run trellis-silicon: {exc}")

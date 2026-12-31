@@ -874,6 +874,19 @@ def install_3d() -> None:
             log("  NOTE: 3D needs the Metal toolchain from full Xcode (App Store); "
                 "if setup.sh fails, install Xcode and run this again")
         run(["bash", "setup.sh"], cwd=d, quiet=True)
+    # setup.sh installs mtlmesh from deps/, so patch that copy and the installed one
+    patch = REPO / "patches" / "mtlmesh-5e67493-compact-sort.patch"
+    for c in [d / "deps" / "mtlmesh", *(d / ".venv" / "lib").glob("python3*/site-packages")]:
+        if not (c / "cumesh" / "metal_remeshing.py").exists():
+            continue
+        cmd = ["patch", "-p1", "-f", "-s", "-d", str(c), "-i", str(patch)]
+        if subprocess.run([*cmd, "-R", "--dry-run"], capture_output=True).returncode == 0:
+            continue                                     # already in
+        if subprocess.run([*cmd, "--dry-run"], capture_output=True).returncode == 0:
+            run(cmd, quiet=True)
+        else:
+            log("  NOTE: the 3D sort fix does not apply cleanly; 3D works, but big jobs are slower "
+                "and use far more memory. See README 'Image-to-3D generation'.")
 
 
 def install_studio() -> None:

@@ -1,0 +1,78 @@
+The 3D engine's export (trellis-silicon, mtlmesh 5e67493): list the surface cells and their corners
+with one packed number each (Local AI host, 2026-12-30). Not fixed upstream as of 4a46faa
+(2026-11-09). A new setup.sh run installs mtlmesh from deps/ again, so both copies are patched. Apply:
+
+  cd ~/.local_ai/trellis-silicon
+  for d in deps/mtlmesh .venv/lib/python3.11/site-packages; do
+    patch -p1 -d $d --dry-run < ~/repos/local-ai-host/patches/mtlmesh-5e67493-compact-sort.patch   # then without --dry-run
+  done
+
+The next 3D job uses it (every job is a new process; nothing to compile). The original file is in
+~/.local_ai/trellis-patches/ on the host.
+
+Why: on the CPU, torch.unique with a dim makes tensor objects for every row and compares rows one by
+one. It ran twice: on the cells (metal_remeshing.py), and, the bigger one, on eight corners for every
+cell, inside _C.get_sparse_voxel_grid_active_vertices (src/metal_hash.mm). A job watched on
+2026-12-30 spent 2 minutes there on one core and went from 24 to 57 GB, far over its 34 GB lease.
+Packed numbers sort in the same order, so the result is identical; the C++ function is no longer called.
+
+--- a/cumesh/metal_remeshing.py
++++ b/cumesh/metal_remeshing.py
+@@ -20,6 +20,37 @@
+     return hashmap_keys, hashmap_vals
+ 
+ 
++# Sets of cells without torch.unique(coords, dim=0) (or unique_dim in C++): on the CPU that makes
++# tensor objects for every row, about 290 bytes each, and compares the rows one by one, which took
++# minutes and tens of GB at resolution 1024. Packed into one int64 per cell (21 bits an axis, x
++# first) the cells sort in the same order, so the results are identical.
++_BITS = 21
++_AXES = (1, 1 << _BITS, 1 << (2 * _BITS))          # one step along z, y, x
++
++
++def _pack(coords: torch.Tensor) -> torch.Tensor:
++    keys = coords[:, 0].long()
++    return keys.mul_(1 << _BITS).add_(coords[:, 1]).mul_(1 << _BITS).add_(coords[:, 2])
++
++
++def _unpack(keys: torch.Tensor) -> torch.Tensor:
++    out = torch.empty((keys.shape[0], 3), dtype=torch.int32, device=keys.device)
++    mask = (1 << _BITS) - 1
++    out[:, 0] = keys >> (2 * _BITS)
++    out[:, 1] = (keys >> _BITS) & mask
++    out[:, 2] = keys & mask
++    return out
++
++
++def _cell_corners(coords: torch.Tensor) -> torch.Tensor:
++    """The distinct corners of the cells, sorted: what _C.get_sparse_voxel_grid_active_vertices
++    returns. One axis at a time, so at most about twice the result is ever sorted, not 8x the cells."""
++    keys = _pack(coords)
++    for step in _AXES:
++        keys = torch.unique(torch.cat([keys, keys + step]))
++    return _unpack(keys)
++
++
+ def remesh_narrow_band_dc(
+     vertices: torch.Tensor,
+     faces: torch.Tensor,
+@@ -114,7 +145,7 @@
+         coords *= 2
+         coords = coords.unsqueeze(1) + OFFSETS.unsqueeze(0)
+         coords = coords.reshape(-1, 3)
+-        coords = torch.unique(coords, dim=0)
++        coords = _unpack(torch.unique(_pack(coords)))
+         pbar.update(1)
+ 
+     # Dual contouring
+@@ -127,9 +158,7 @@
+     )
+ 
+     coords = coords.contiguous()
+-    grid_verts = _C.get_sparse_voxel_grid_active_vertices(
+-        *hashmap_vox, coords, resolution, resolution, resolution
+-    )
++    grid_verts = _cell_corners(coords)
+     Nvert = grid_verts.shape[0]
+ 
+     pts_vert = (grid_verts.float() / resolution - 0.5) * scale + center

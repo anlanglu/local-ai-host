@@ -506,7 +506,7 @@ with the same job API as image/video on `127.0.0.1:8009`
 plus the reason until the CLI exists). Launchd agent
 `com.anlanglu.local-ai-3d`; route `tailscale funnel --bg --set-path /3d
 http://127.0.0.1:8009`. Pipelines `512` / `1024` / `1024_cascade` lease
-24 / 27 / 30 GB. Original Microsoft TRELLIS (v1) is CUDA-only and is not
+24 / 34 / 37 GB. Original Microsoft TRELLIS (v1) is CUDA-only and is not
 served.
 
 One-time install on the host (needs Python 3.11+, Xcode Metal toolchain:
@@ -525,6 +525,17 @@ is on the host:
 (and [`briaai/RMBG-2.0`](https://huggingface.co/briaai/RMBG-2.0) only if you set
 `REMBG_MODEL=briaai/RMBG-2.0`; the default remover is the ungated BiRefNet).
 The first run downloads ~15 GB of weights.
+
+After `setup.sh` (and after running it again), put the sort fix in: `patches/mtlmesh-5e67493-compact-sort.patch`
+(how is at its top; `newhost.py` does it by itself). Without it the export lists the model's surface cells and their
+corners in a way that takes minutes on one core and tens of GB. The remesh step before and after, same result to the
+byte (2026-12-30): the engine's sample picture 26.8 -> 2.4 s, peak 11.0 -> 4.7 GB; a dense made-up shape 168.5 ->
+16.7 s, 62.8 -> 25.1 GB. The finished GLB differs a little between any two runs, before the fix too (the simplify
+step on the GPU isn't repeatable), so compare the remesh, not the file.
+
+A job is stopped after 60 minutes (`GENERATION_TIMEOUT_S`). The time grows with about the square of how much
+shape the picture has: median 5 minutes at 1024, 20-38 for the fullest ones, and a few never make it. The error
+says so and suggests `512` or a simpler picture (`timeout_message`).
 
 ### Background chat jobs (replies that survive a disconnect)
 
