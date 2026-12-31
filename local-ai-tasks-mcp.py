@@ -124,15 +124,24 @@ DEFAULT_SYSTEM = (
     "You are completing a task that another AI agent handed to you. You cannot ask "
     "questions, use tools, read files or browse: work only from what is given, state any "
     "assumption briefly, and reply with the finished result.")
+# Said in the rules, the tool and every answer that isn't ready: an agent that isn't told takes "no result yet" for
+# a failure (owner, 2026-12-31). In December tasks delegated this way took 50 minutes in the middle, 90 at most.
+TASK_TAKES = "usually several minutes, and sometimes over an hour when the host is busy or several tasks are queued"
 INSTRUCTIONS = (
     "Hands tasks to an AI agent that runs on the Local AI host's own models. In agent mode (the "
     "default) it is a full OpenCode agent in a sandbox on the host: a shell (python, git, curl, "
     "pip), its own scratch folder, web fetch and web search. It cannot see your files or this "
     "conversation: put what it needs in `task`, `context` and `files`. Text mode is one model "
     "reply without tools. Tasks run in the background, so delegate_task may return a task id "
-    "instead of the result; then call check_task with that id (do other work in between). Files "
+    "instead of the result; then call check_task with that id (do other work in between). A task "
+    "takes " + TASK_TAKES + ": no result yet is normal, not a failure. It goes on by itself, so "
+    "don't delegate it again; keep checking every few minutes. If you have to finish before it is "
+    "done, tell the person it is still running, never that it failed. Files "
     "the agent makes come back with get_task_file. Results are kept 48 hours; list_tasks finds "
     "ids you lost.")
+
+STILL_FINE = (f"This is normal, not a failure: a task takes {TASK_TAKES}. Don't delegate it again; keep checking "
+              "every few minutes.")
 
 
 def public_url() -> str:
@@ -497,9 +506,10 @@ def tool_defs(app: "App", models: list, key: str = "") -> list:
                 "see your files or this conversation, so put everything it needs in `task`, "
                 "`context` and `files`. Text mode is one model reply with no tools. Tasks run in "
                 "the background: if one is not done within wait_seconds you get a task id to "
-                "collect later with check_task. You can delegate many agent tasks at once: two run "
-                "at a time per key and the rest wait in the host's queue (people's live chats go "
-                "first), so send them all and collect them with check_task."),
+                f"collect later with check_task. A task takes {TASK_TAKES}: no result yet is "
+                "normal, not a failure; it goes on by itself, don't delegate it again. You can delegate "
+                "many agent tasks at once: two run at a time per key and the rest wait in the host's queue "
+                "(people's live chats go first), so send them all and collect them with check_task."),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -794,7 +804,7 @@ class Tools:
                     f"{local_ai_agent.MAX_DELEGATED_PER_OWNER} agent slots is free and no one's live chat is "
                     "waiting for the host; its time limit starts then.\n"
                     f'Call check_task with task_id="{tid}" later to collect the result; each call waits up '
-                    f"to {DEFAULT_WAIT_S}s. You can do other work, or delegate more tasks, meanwhile.")
+                    f"to {DEFAULT_WAIT_S}s. You can do other work, or delegate more tasks, meanwhile. " + STILL_FINE)
         if v.get("status") == "starting":
             where = "starting up"
         else:
@@ -803,7 +813,7 @@ class Tools:
         return (f"Agent task {tid} is still {where} (running for "
                 f"{fmt_dur(time.time() - (v.get('started') or v.get('created') or time.time()))}{_in_line(v)}).\n"
                 f'Call check_task with task_id="{tid}" to collect the result; each call waits up '
-                f"to {DEFAULT_WAIT_S}s. You can do other work in the meantime.")
+                f"to {DEFAULT_WAIT_S}s. You can do other work in the meantime. " + STILL_FINE)
 
     def _agent_answer(self, key: str, tid: str, v: dict, res: dict, offset: int,
                       with_earlier: bool = False) -> dict:
@@ -1024,7 +1034,7 @@ class Tools:
         return (f"Task {jid} is not finished yet: {where}"
                 + (f", {chars:,} characters written so far" if chars else "") + ".\n"
                 f'Call check_task with task_id="{jid}" to collect the answer; each call waits '
-                f"up to {DEFAULT_WAIT_S}s. You can do other work in the meantime.")
+                f"up to {DEFAULT_WAIT_S}s. You can do other work in the meantime. " + STILL_FINE)
 
     @staticmethod
     def _answer(jid: str, st: dict, comp: dict, reasoning: bool, offset: int) -> str:
@@ -2428,6 +2438,9 @@ def selftest() -> None:  # noqa: C901 - one linear script
     tools = {t["name"]: t for t in obj["result"]["tools"]}
     ok(set(tools) == {"delegate_task", "check_task", "cancel_task", "list_tasks",
                       "get_task_file"}, "tools/list")
+    ok(all(TASK_TAKES in t and "not a failure" in t and "delegate it again" in t
+           for t in (tools["delegate_task"]["description"], INSTRUCTIONS, STILL_FINE)),
+       "the rules, the tool and an unfinished task all say how long it takes and not to send it again")
     ok(tools["delegate_task"]["inputSchema"]["properties"]["model"]["enum"]
        == ["local-ai-qwen4-35b-a3b-8bit"], "model enum follows the key")
     ok("Leave it unset unless" in tools["delegate_task"]["inputSchema"]["properties"]["model"]
@@ -2478,7 +2491,7 @@ def selftest() -> None:  # noqa: C901 - one linear script
     ok(err and "`task` is required" in text, "empty task")
     text, err = tool(good, "delegate_task", {"task": "SLOW one", "wait_seconds": 0, "mode": "text"})
     jid = re.search(r"(chatjob_\S+?) is not finished", text).group(1)
-    ok(not err and "check_task" in text, "slow task returns an id")
+    ok(not err and "check_task" in text and STILL_FINE in text, "slow task returns an id, and says that is normal")
     text, err = tool(good, "check_task", {"task_id": jid, "wait_seconds": 10, "include_reasoning": True})
     ok(not err and "<reasoning>\nthinking...\n</reasoning>" in text and "ECHO:SLOW one" in text,
        "check_task collects, with reasoning")
@@ -2587,8 +2600,8 @@ def selftest() -> None:  # noqa: C901 - one linear script
         ok(seen_q1 == ["queued"] and "AGENT DONE" in text,
            "Q1: a queued task waits for its folder and prompt, then runs with them: %s %s" % (seen_q1, text[:80]))
         q = [tool(good, "delegate_task", {"task": "NAP %d" % i, "wait_seconds": 0})[0] for i in range(3)]
-        ok(all(agent_id(x) for x in q) and "waiting in the host's queue (place 1" in q[2]
-           and "queue" not in q[0] and "queue" not in q[1],
+        ok(all(agent_id(x) and STILL_FINE in x for x in q) and "waiting in the host's queue (place 1" in q[2]
+           and "in the host's queue" not in q[0] + q[1],
            "queue: a third delegated task waits instead of a 429: %s" % q[2][:120])
         H = {"Authorization": "Bearer " + good}
         st, _, qv = req("GET", "/tasks/v1/agent/queue", headers={"Authorization": "Bearer " + admin})
