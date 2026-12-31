@@ -83,6 +83,11 @@ Not protected, and we say so plainly:
   (they would be deleted within 48 h anyway). Replacing a key in the chat page moves
   your connected MCP servers and your skills to the new key; nothing else is moved.
 
+## What anyone can ask without a key
+
+`GET /health`, `GET /router/models` (the models' names, sizes and effort levels) and `GET /router/info` (that this is a Local AI
+host, and the name and chat page its owner put in `~/.local_ai/host.json`: nothing else from that file is sent).
+
 ## Who sees a key when it is made (2026-12-11)
 
 Keys used to be made on the host (`local-ai-router.sh key add`) and handed on by whoever

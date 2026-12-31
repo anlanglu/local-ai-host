@@ -43,6 +43,7 @@ SETUP = REPO / "setup"
 LOG_PATH = MT / "logs" / "setup.log"
 STORAGE_FILE = MT / "storage.json"
 PUBLIC_URL_FILE = MT / "public-url"
+HOST_FILE = MT / "host.json"          # the name and chat page the router tells apps (GET /router/info)
 GITHUB = "https://github.com/anlanglu"
 BREW = "/opt/homebrew/bin/brew"
 PY312 = "/opt/homebrew/bin/python3.12"
@@ -1222,10 +1223,23 @@ def setup_tailscale(plan: Plan) -> str:
     url = f"https://{dns}"
     PUBLIC_URL_FILE.write_text(url + "\n")
     log(f"  public URL: {url}")
+    write_host_file(plan.a.name, plan.a.web)
     status = out_of([TS, "funnel", "status"])
     if "Funnel on" not in status:
         log("  NOTE: Funnel is not on yet; run `tailscale funnel status` to see why")
     return url
+
+
+def write_host_file(name: str, web: str) -> None:
+    """What apps show for this host. Only what was given is changed; both are public."""
+    if not name and not web:
+        return
+    try:
+        conf = json.loads(HOST_FILE.read_text())
+    except (OSError, ValueError):
+        conf = {}
+    conf.update({k: v for k, v in (("name", name), ("web", web)) if v})
+    HOST_FILE.write_text(json.dumps(conf, ensure_ascii=False, indent=1) + "\n")
 
 
 # ---------------------------------------------------------------- verify
@@ -1501,6 +1515,9 @@ def main(argv=None) -> None:
     p.add_argument("--skip", default="", help="leave out stacks: video,3d,comfy,studio")
     p.add_argument("--kit", help="(with --download) folder holding a copy of the ComfyUI kit")
     p.add_argument("--hostname", default="mtplx-host", help="Tailscale machine name")
+    p.add_argument("--name", default="", help="what people see this host called in the app (public)")
+    p.add_argument("--web", default="", help="your own chat page, if you have one: https://.../chat.html (public; "
+                                             "without it, the copy this host serves is used)")
     p.add_argument("--benchmark", action="store_true", help="run the quick benchmark at the end")
     p.add_argument("--verify-checksums", action="store_true",
                    help="compare file contents too (reads everything twice; slow)")

@@ -55,6 +55,15 @@ Run the same command again. It skips what is done and carries on. The log is
 ./new-host.sh --help                               # everything else
 ```
 
+## The iPhone and iPad app
+
+The app works with any host. On its sign-in screen people type your host's address
+(`<new-host>.<tailnet>.ts.net`) and their key, or ask you for one there. In the app, Settings > General >
+Share This Host makes a code or a link with the address in it. `--name "Our Host"` is what the app calls your
+host; `--web https://your.site/chat.html` is your own chat page, if you have one. With a website of your own, people can type its name instead of
+the long address: put a file `local-ai-host.json` at its top level with `{"host": "https://<new-host>.<tailnet>.ts.net"}`. Both are public, and both
+can be changed later in `~/.local_ai/host.json`.
+
 ## When it's done
 
 The new host starts with no access: new admin key, no user keys, fresh Tailscale.

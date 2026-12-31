@@ -2324,6 +2324,28 @@ def models_payload(specs: list[Spec]) -> dict:
 # Public endpoint — no auth.  Returns every model keyed by its provider prefix
 # so the client installer can discover model IDs at install time. The names are the
 # confs' (DISPLAY_NAME, FULL_NAME).
+HOST_FILE = HOME / ".local_ai" / "host.json"
+
+
+def host_info() -> dict:
+    """GET /router/info: what an app needs to know about an address before anyone signs in there: that it is
+    a Local AI host, and, when its owner set them in ~/.local_ai/host.json, its name and its chat page.
+    Public, so nothing else goes in here (setup/newhost.py --name, --web write the file)."""
+    out = {"app": "local-ai-host", "api": 1}
+    try:
+        conf = json.loads(HOST_FILE.read_text())
+    except (OSError, ValueError):
+        return out
+    if not isinstance(conf, dict):
+        return out
+    name, web = conf.get("name"), conf.get("web")
+    if isinstance(name, str) and name.strip():
+        out["name"] = " ".join(name.split())[:60]
+    if isinstance(web, str) and web.startswith("https://"):
+        out["web"] = web[:300]
+    return out
+
+
 def all_models_payload() -> dict:
     return {
         "providers": [
@@ -2692,6 +2714,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/router/models":
             self._json(200, all_models_payload())
+            return
+        if path == "/router/info":
+            self._json(200, host_info())
             return
         if not self._authorize():
             return
@@ -5121,6 +5146,24 @@ def _selftest(_args: argparse.Namespace) -> int:
     st, h = _req("GET", "/health", "https://evil.example")
     assert st == 200 and "access-control-allow-origin" not in h, (st, h)
 
+    # any app may ask what is at this address, without a key; it hears the name and the web page and nothing else
+    import shutil
+    import tempfile
+    global HOST_FILE
+    _was, _tmp = HOST_FILE, Path(tempfile.mkdtemp())
+    try:
+        HOST_FILE = _tmp / "host.json"
+        assert host_info() == {"app": "local-ai-host", "api": 1}, "no file: still known as a host"
+        HOST_FILE.write_text(json.dumps({"name": "  Our\n Host ", "web": "https://example.org/chat.html", "secret": "x"}))
+        assert host_info() == {"app": "local-ai-host", "api": 1, "name": "Our Host", "web": "https://example.org/chat.html"}
+        HOST_FILE.write_text(json.dumps({"name": 5, "web": "javascript:alert(1)"}))
+        assert host_info() == {"app": "local-ai-host", "api": 1}
+        HOST_FILE.write_text("[")
+        assert host_info() == {"app": "local-ai-host", "api": 1}
+    finally:
+        HOST_FILE = _was
+        shutil.rmtree(_tmp, ignore_errors=True)
+
     # only inference reaches an engine: never its admin API (audit R1)
     def _post(path, body):
         c = _hc.HTTPConnection("127.0.0.1", _srv.server_address[1], timeout=10)
@@ -5520,6 +5563,8 @@ def _keys_selftest() -> int:
             test_router.usage.record(UsageEntry(seq=seq, key=who, provider="p", model_id="m", status="done",
                                                 client="c", request_start=start, total_tokens=5))
         ok(http("GET", "/router/usage")[0] == 401, "usage needs a key")
+        ok(http("GET", "/router/info")[0] == 200 and http("GET", "/router/info")[1]["app"] == "local-ai-host",
+           "what is at this address needs none")
         ok(http("POST", "/router/restart", FRIEND, {})[0] == 403 and http("POST", "/router/restart", "", {})[0] == 401,
            "only the admin key can queue a restart")
         st, u = http("GET", "/router/usage", FRIEND)

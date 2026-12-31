@@ -880,6 +880,14 @@ bypass class gating. As of 2026-12-26 everything is restricted: `mistral5u`,
 before a retired model is removed. Run `./local-ai-router.sh model list` for the current
 assignment (the live `~/.local_ai/model-classes.json` is not in git).
 
+### What a host says about itself
+
+`GET /router/info` answers anyone, without a key: `{"app": "local-ai-host", "api": 1}`, plus a name and a chat page
+when `~/.local_ai/host.json` has them (`{"name": "Our Host", "web": "https://our.site/chat.html"}`; `setup/new-host.sh --name
+--web` writes it). The iPhone app works with any host: it asks this when someone types an address, shows the name, and puts
+the chat page in friend links (without one, this host's own copy at `/status/chat.html`). People can also type the name of a
+website that has `/local-ai-host.json` with `{"host": "https://<this host>"}` at its top level.
+
 ### Thinking effort
 
 Each model has its own levels, weakest first (conf `REASONING_EFFORTS`), and one it uses unasked
