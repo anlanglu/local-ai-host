@@ -131,6 +131,10 @@ QUEUE_PROMOTE_S = 900               # a queued task starts after this even while
 QUEUE_TICK_S = 2.0
 DEFAULT_MINUTES = 20
 MAX_MINUTES = 120
+# The longest reply per model (tokens); any other model gets 16384. Mistral's thinking counts toward it, and
+# OpenCode's summaries of a long task ran into 16384 (2026-12-31). At most the conf's MAX_OUTPUT, and the
+# same as OUTPUT in both client installers.
+OUTPUT = {"local-ai-mistral5u": 32768}
 # Time spent waiting for the host doesn't count toward max_minutes, up to this much in all. The home
 # base gives a schedule's run 3 h (its limit is 30 minutes) and an Everything request 2 h 30 min
 # past its limit (HOST_WAIT_S there): keep this under both.
@@ -1181,7 +1185,7 @@ class AgentRunner:
                                   "input": ["text", "image"] if t.vision else ["text"],
                                   "output": ["text"],
                                   "reasoning": {"supported": True}},
-                 "limit": {"context": int(context_len or 131072), "output": 16384}}
+                 "limit": {"context": int(context_len or 131072), "output": OUTPUT.get(t.provider, 16384)}}
         full = f"{t.provider}/{t.model}"
         cfg = {
             "$schema": "https://opencode.ai/config.json",

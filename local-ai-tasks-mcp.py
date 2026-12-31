@@ -69,6 +69,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Optional
 
 import local_ai_agent
@@ -2487,6 +2488,23 @@ def selftest() -> None:  # noqa: C901 - one linear script
     router_map = {"local-ai-" + a: conf_id[b] for a, b in re.findall(r'"([^"]+)": "([^"]+)"', rt)}
     ok(all(router_map.get(a) == b for a, b in SUCCESSOR.items())
        and len(SUCCESSOR) * 2 == len(router_map), "retired models: the same successors as the router's")
+    # how long a reply may be: what the agent's OpenCode is told, against what the host takes
+
+    def reply_limits():
+        out = {}
+        for f in (here / "model-config").glob("*.conf"):
+            conf = f.read_text()
+            prov = re.search(r'^PROVIDER="([^"]+)"', conf, re.M).group(1)
+            fake = SimpleNamespace(provider=prov, model="m", vision=True, token="t", comfy=False, connections=[],
+                                   sched=None, health=None)
+            cfg = local_ai_agent.AgentRunner._opencode_config(None, fake, 458752)
+            out[prov] = (cfg["providers"][prov]["models"]["m"]["limit"]["output"],
+                         int(re.search(r"^MAX_OUTPUT=(\d+)", conf, re.M).group(1)))
+        return out
+    limits = reply_limits()
+    ok(limits["local-ai-mistral5u"][0] == 32768 and limits["local-ai-qwen4ou8"][0] == 16384
+       and all(told <= takes for told, takes in limits.values()),
+       "the longest reply: more for Mistral, never more than the host takes")
     text, err = tool(good, "delegate_task", {"task": "   "})
     ok(err and "`task` is required" in text, "empty task")
     text, err = tool(good, "delegate_task", {"task": "SLOW one", "wait_seconds": 0, "mode": "text"})
