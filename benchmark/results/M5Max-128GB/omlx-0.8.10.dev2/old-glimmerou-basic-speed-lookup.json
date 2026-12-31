@@ -1,0 +1,101 @@
+{
+ "version": "old",
+ "model": "glimmerou",
+ "at": "2026-12-31 04:46:23",
+ "load_s": 26.7,
+ "loaded_gb": 62.9,
+ "checks": {
+  "arithmetic": true,
+  "tool call": true,
+  "tool result turn": true,
+  "chinese": true,
+  "vision": true,
+  "effort low": true,
+  "effort medium": true,
+  "effort high": true,
+  "effort xhigh": true,
+  "json schema": true,
+  "four at once": true,
+  "lookup: all right": true
+ },
+ "prose_tps": [
+  27.4,
+  29.9,
+  25.9
+ ],
+ "count_tps": 60.7,
+ "four_total_tps": 37.3,
+ "four_peak": 63.3,
+ "lookup": [
+  {
+   "q": 0,
+   "how": "saved",
+   "right": 5,
+   "prompt": 43190,
+   "cached": 0,
+   "ttft": 57.97,
+   "peak": 65.3,
+   "err": ""
+  },
+  {
+   "q": 0,
+   "how": "saved again",
+   "right": 5,
+   "prompt": 43190,
+   "cached": 43188,
+   "ttft": 1.09,
+   "peak": 63.8,
+   "err": ""
+  },
+  {
+   "q": 1,
+   "how": "saved",
+   "right": 5,
+   "prompt": 43190,
+   "cached": 43008,
+   "ttft": 1.05,
+   "peak": 64.5,
+   "err": ""
+  },
+  {
+   "q": 1,
+   "how": "saved again",
+   "right": 5,
+   "prompt": 43190,
+   "cached": 43188,
+   "ttft": 0.64,
+   "peak": 64.9,
+   "err": ""
+  },
+  {
+   "q": 1,
+   "how": "fresh",
+   "right": 5,
+   "prompt": 43190,
+   "cached": 0,
+   "ttft": 58.79,
+   "peak": 65.3,
+   "err": ""
+  },
+  {
+   "q": 2,
+   "how": "saved",
+   "right": 5,
+   "prompt": 43189,
+   "cached": 43008,
+   "ttft": 1.16,
+   "peak": 64.8,
+   "err": ""
+  },
+  {
+   "q": 2,
+   "how": "saved again",
+   "right": 5,
+   "prompt": 43189,
+   "cached": 43187,
+   "ttft": 0.63,
+   "peak": 64.4,
+   "err": ""
+  }
+ ]
+}

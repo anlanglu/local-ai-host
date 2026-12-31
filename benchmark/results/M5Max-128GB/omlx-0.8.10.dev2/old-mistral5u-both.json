@@ -1,0 +1,85 @@
+{
+ "version": "old",
+ "model": "mistral5u",
+ "at": "2026-12-31 03:46:36",
+ "load_s": 13.2,
+ "loaded_gb": 60.6,
+ "checks": {
+  "pictures read right": true,
+  "both: the long reply was not stopped": true
+ },
+ "both": {
+  "peak": 98.5,
+  "writer_tokens": 5000,
+  "writer_prompt": 190202,
+  "writer_err": "",
+  "pics": [
+   {
+    "pics": 53,
+    "ttft": 123.38,
+    "before": 62.9,
+    "peak": 86.7,
+    "new": true,
+    "old": true,
+    "prompt": 135653,
+    "cached": 0,
+    "err": ""
+   },
+   {
+    "pics": 54,
+    "ttft": 64.36,
+    "before": 69.5,
+    "peak": 94.5,
+    "new": true,
+    "old": true,
+    "prompt": 137051,
+    "cached": 135652,
+    "err": ""
+   },
+   {
+    "pics": 55,
+    "ttft": 63.15,
+    "before": 70.2,
+    "peak": 90.9,
+    "new": true,
+    "old": true,
+    "prompt": 138449,
+    "cached": 137050,
+    "err": ""
+   },
+   {
+    "pics": 56,
+    "ttft": 63.44,
+    "before": 70.8,
+    "peak": 96.9,
+    "new": true,
+    "old": true,
+    "prompt": 139847,
+    "cached": 138448,
+    "err": ""
+   },
+   {
+    "pics": 57,
+    "ttft": 64.67,
+    "before": 70.1,
+    "peak": 93.2,
+    "new": true,
+    "old": true,
+    "prompt": 141245,
+    "cached": 139846,
+    "err": ""
+   },
+   {
+    "pics": 58,
+    "ttft": 66.47,
+    "before": 70.8,
+    "peak": 98.6,
+    "new": true,
+    "old": true,
+    "prompt": 142643,
+    "cached": 141244,
+    "err": ""
+   }
+  ]
+ }
+}

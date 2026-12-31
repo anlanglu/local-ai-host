@@ -1,0 +1,170 @@
+{
+ "version": "new",
+ "model": "qwen4ou8",
+ "at": "2026-12-31 04:22:42",
+ "load_s": 15.9,
+ "loaded_gb": 64.1,
+ "checks": {
+  "arithmetic": true,
+  "tool call": true,
+  "tool result turn": true,
+  "chinese": true,
+  "vision": true,
+  "effort off": true,
+  "effort low": true,
+  "effort high": true,
+  "effort xhigh": true,
+  "json schema": true,
+  "four at once": true,
+  "lookup: all right": true,
+  "pictures read right": true
+ },
+ "prose_tps": [
+  131.4,
+  132.8,
+  135.8
+ ],
+ "count_tps": 166.6,
+ "four_total_tps": 233.3,
+ "four_peak": 65.7,
+ "lookup": [
+  {
+   "q": 0,
+   "how": "saved",
+   "right": 5,
+   "prompt": 126460,
+   "cached": 0,
+   "ttft": 29.33,
+   "peak": 70.8,
+   "err": ""
+  },
+  {
+   "q": 0,
+   "how": "saved again",
+   "right": 5,
+   "prompt": 126460,
+   "cached": 126456,
+   "ttft": 0.59,
+   "peak": 70.7,
+   "err": ""
+  },
+  {
+   "q": 1,
+   "how": "saved",
+   "right": 5,
+   "prompt": 126459,
+   "cached": 122880,
+   "ttft": 1.21,
+   "peak": 70.3,
+   "err": ""
+  },
+  {
+   "q": 1,
+   "how": "saved again",
+   "right": 5,
+   "prompt": 126459,
+   "cached": 126455,
+   "ttft": 0.42,
+   "peak": 71.1,
+   "err": ""
+  },
+  {
+   "q": 1,
+   "how": "fresh",
+   "right": 5,
+   "prompt": 126459,
+   "cached": 0,
+   "ttft": 28.25,
+   "peak": 71.3,
+   "err": ""
+  },
+  {
+   "q": 2,
+   "how": "saved",
+   "right": 5,
+   "prompt": 126459,
+   "cached": 126414,
+   "ttft": 0.45,
+   "peak": 71.1,
+   "err": ""
+  },
+  {
+   "q": 2,
+   "how": "saved again",
+   "right": 5,
+   "prompt": 126459,
+   "cached": 126455,
+   "ttft": 0.41,
+   "peak": 71.0,
+   "err": ""
+  }
+ ],
+ "pics": [
+  {
+   "pics": 31,
+   "ttft": 26.43,
+   "before": 67.6,
+   "peak": 84.6,
+   "new": true,
+   "old": true,
+   "prompt": 78456,
+   "cached": 0,
+   "err": ""
+  },
+  {
+   "pics": 32,
+   "ttft": 1.93,
+   "before": 68.9,
+   "peak": 70.4,
+   "new": true,
+   "old": true,
+   "prompt": 79509,
+   "cached": 78452,
+   "err": ""
+  },
+  {
+   "pics": 33,
+   "ttft": 0.94,
+   "before": 67.1,
+   "peak": 68.5,
+   "new": true,
+   "old": true,
+   "prompt": 80562,
+   "cached": 79505,
+   "err": ""
+  },
+  {
+   "pics": 34,
+   "ttft": 0.95,
+   "before": 67.1,
+   "peak": 68.5,
+   "new": true,
+   "old": true,
+   "prompt": 81616,
+   "cached": 80558,
+   "err": ""
+  },
+  {
+   "pics": 35,
+   "ttft": 1.04,
+   "before": 67.2,
+   "peak": 68.8,
+   "new": true,
+   "old": true,
+   "prompt": 82670,
+   "cached": 81612,
+   "err": ""
+  },
+  {
+   "pics": 36,
+   "ttft": 1.0,
+   "before": 67.1,
+   "peak": 68.9,
+   "new": true,
+   "old": true,
+   "prompt": 83724,
+   "cached": 82666,
+   "err": ""
+  }
+ ]
+}

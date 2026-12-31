@@ -390,8 +390,30 @@ it back after a reinstall of 0.8.8.** Before and after on readable test pictures
 all right both times (27 before, up to 24 in one request after); 8 pictures 28.8 s and a 77 GB peak ->
 11.9 s and 65 GB, 24 pictures 36.5 s and 68 GB; 16 of 1540x1540 beside a long text reply 71.5 GB. The
 encoder's output with one picture is identical; with several it differs by bf16 rounding (either way is
-equally far from full precision). Still so: every message encodes the chat's older pictures again
-(~1-2 s each) until an oMLX release has PR #6935.
+equally far from full precision).
+
+**Pictures again (2026-12-31): the host runs oMLX 0.8.10.dev2, a test version, until 0.8.10 is out.** Up to
+0.8.9 every message encoded all the chat's older pictures again, ~0.5-1 s and ~0.4-0.6 GB each. A friend's agent
+had 31-56 screenshots in one chat: each turn took 20 s longer, memory climbed 67 -> 93 GB, and the 95 GB
+guard stopped the reply being written beside it (2026-12-30 15:51 and 15:52). 0.8.10.dev2 remembers each picture
+(PRs #6935, #7263), on disk in `~/.omlx/cache/vision_features`, cleaned with the rest after 48 hours. Same
+checks on both versions, made-up data, `results/M5Max-128GB/omlx-0.8.10.dev2/`:
+
+| | 0.8.8 | 0.8.10.dev2 |
+|---|---|---|
+| Mistral, next turn with 32-36 screenshots, first word | 32-35 s | 1.9-2.0 s |
+| ... peak | 75-76 GB | 68-70 GB |
+| Mistral, 54-58 screenshots beside a long reply, first word | 63-66 s | 2.8-3.0 s |
+| ... peak | 91-99 GB | 74-79 GB (82 on the first turn) |
+| Mistral, prose / four at once (tok/s) | 92 / 186 | 95 / 192 |
+| Qwen4, prose / four at once | 135 / 227 | 133 / 233 |
+
+Every code on the screenshots was read right on both. An open report says Qwen4 answers a long saved prompt
+differently from a fresh one on this version (oMLX #7337); with that report's own data ours was right 7 of 7.
+
+**Which oMLX:** `~/.local_ai/omlx-current` points at the version every model starts with
+(`setup/omlx-build.sh` builds one beside Homebrew's); without the link it is Homebrew's 0.8.8, which keeps the
+pictures patch above. A model takes a change at its next load.
 
 ### Image generation (retired 2026-12-19)
 

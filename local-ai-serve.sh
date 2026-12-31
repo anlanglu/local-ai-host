@@ -281,7 +281,17 @@ case "$cmd" in
       exit 0
     fi
     export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
-    command -v omlx >/dev/null || { echo "omlx not found in PATH (brew tap jundot/omlx https://github.com/jundot/omlx && brew install jundot/omlx/omlx --with-custom-kernel)" >&2; exit 1; }
+    # Which oMLX: the one ~/.local_ai/omlx-current points at (a venv of its own, see setup/omlx-build.sh),
+    # else Homebrew's. Taking the link away goes back to Homebrew's at the next load.
+    OMLX_CURRENT="$HOME/.local_ai/omlx-current"
+    if [ -x "$OMLX_CURRENT/bin/omlx" ]; then
+      OMLX_BIN="$OMLX_CURRENT/bin/omlx"
+      OMLX_PY="$OMLX_CURRENT/bin/python3"
+    else
+      OMLX_BIN="$(command -v omlx || true)"
+      OMLX_PY="${OMLX_BIN%/bin/omlx}/opt/omlx/libexec/bin/python3"
+    fi
+    [ -n "$OMLX_BIN" ] || { echo "omlx not found in PATH (brew tap jundot/omlx https://github.com/jundot/omlx && brew install jundot/omlx/omlx --with-custom-kernel)" >&2; exit 1; }
     # Something (e.g. a half-loaded earlier start) already owns the port.
     [ -z "$(port_pid)" ] || { echo "Port $PORT is busy but $NAME is not ready (still loading?)" >&2; exit 1; }
     [ -d "$MODEL_PATH" ] || { echo "Model not found: $MODEL_PATH" >&2; exit 1; }
@@ -299,6 +309,7 @@ case "$cmd" in
     echo "Starting $NAME on port $PORT (log: $LOG)..."
     echo "Model: $PACK"
     echo "Repo:  $REPO"
+    echo "oMLX:  $OMLX_BIN"
     echo "Parallel: $PARALLEL concurrent"
     echo "$PARALLEL" > "$STATE_FILE"
     # oMLX scans a model *directory* and may host several models at once;
@@ -361,8 +372,6 @@ PY
     OMLX_MTP_EFF="${MTP:-}"
     if [ "$OMLX_MTP_EFF" = yes ] && [ -n "$MTP_DRAFTER" ] && [ ! -f "$MODEL_PATH/model-mtp.safetensors" ]; then
       DRAFTER_PATH="$HOME/.local_ai/models/${MTP_DRAFTER/\//--}"
-      OMLX_BIN="$(command -v omlx || true)"
-      OMLX_PY="${OMLX_BIN%/bin/omlx}/opt/omlx/libexec/bin/python3"
       if [ ! -f "$DRAFTER_PATH/config.json" ] || [ ! -f "$DRAFTER_PATH/.sha256" ]; then
         echo "MTP drafter $MTP_DRAFTER is not downloaded ($DRAFTER_PATH); serving without MTP" >&2
         OMLX_MTP_EFF=no
@@ -460,7 +469,7 @@ if changed:
     tmp.write_text(json.dumps(d, indent=2) + "\n")
     tmp.replace(p)
 PY
-    nohup omlx serve --model-dir "$OMLX_SCAN_DIR" --host 127.0.0.1 --port "$PORT" \
+    nohup "$OMLX_BIN" serve --model-dir "$OMLX_SCAN_DIR" --host 127.0.0.1 --port "$PORT" \
       --headless --max-concurrent-requests "$PARALLEL" \
       --paged-ssd-cache-max-size "$OMLX_SSD_CACHE_MAX_SIZE" \
       ${OMLX_MEMORY_GUARD_GB:+--memory-guard-gb "$OMLX_MEMORY_GUARD_GB"} \
