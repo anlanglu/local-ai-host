@@ -108,8 +108,8 @@ or see it.
 
 ## Skills
 
-A skill teaches your agent one kind of work, like making good charts. Open **Skills** in the web chat
-(beside Tools) or in the app (the + menu, or Settings), and add one:
+A skill teaches your agent one kind of work, like making good charts. In the web chat or the app, open
+Settings → Tools → **Skills**, and add one. The list is for all your chats, not for one of them:
 
 - **From the list:** skills Anthropic publishes, tried on this host.
 - **From GitHub:** the address of a public repo or of one skill's folder. You see all of it before you add
