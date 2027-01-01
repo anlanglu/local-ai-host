@@ -1035,6 +1035,16 @@ class ChatJobs:
         shutil.rmtree(str(job_dir), ignore_errors=True)
         return {"id": job_id, "object": "chat.job", "deleted": True}
 
+    def forget(self, owner: str) -> int:
+        """This person's key is gone for good: every reply of theirs, finished or being written."""
+        for live in [v for v in list(self.live.values()) if v.get("owner") == owner]:
+            self._stop(live, "cancelled")
+            live["done"].wait(10.0)
+        mine = [d["id"] for d in self._all() if d.get("owner") == owner]
+        for jid in mine:
+            shutil.rmtree(str(self._dir(jid)), ignore_errors=True)
+        return len(mine)
+
     # -- explicit intent: cancel / background, and abandonment --------------
 
     def _stop(self, live: dict, reason: str) -> None:
@@ -1393,6 +1403,14 @@ def selftest() -> None:
             raise AssertionError("deleted job still visible")
         except JobError as e:
             assert e.status == 404
+
+        # 8b. a key deleted for good: its replies go, finished or being written, and nobody else's
+        script.update(mode="ok", calls=0)
+        other = jobs.submit(KEY_B, "bob", body, "m", {})["id"]
+        mine = jobs.submit(KEY_A, "alice", body, "m", {})["id"]
+        assert jobs.status(other, "bob", False, 10.0)["status"] == "done"
+        assert jobs.forget("alice") >= 1 and jobs.list_jobs("alice") == [] and [j["id"] for j in jobs.list_jobs("bob")][:1] == [other]
+        jobs.delete(other, "bob", False)
 
         # 9. restart: an unfinished job is failed and sealed, not resumed
         script.update(mode="ok", calls=0)

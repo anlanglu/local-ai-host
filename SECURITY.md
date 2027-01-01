@@ -86,14 +86,30 @@ Not protected, and we say so plainly:
 ## What anyone can ask without a key
 
 `GET /health`, `GET /router/models` (the models' names, sizes and effort levels) and `GET /router/info` (that this is a Local AI
-host, and the name and chat page its owner put in `~/.local_ai/host.json`: nothing else from that file is sent).
+host, how people get a key here, and the name and chat page its owner put in `~/.local_ai/host.json`: nothing else from that file is sent).
+With an invite link: `POST /v1/keys/look` (the name the owner gave it) and `/v1/keys/join`. Twenty invites that don't exist stop an
+address for an hour.
+
+## Who decides about keys (2027-01-01)
+
+Each host's owner, for that host only; nobody can ask for a key without an invite unless the owner allows it.
+
+* **An invite** is 192 random bits in a link, good once, for 7 days. The host keeps its SHA-256 (`~/.local_ai/key-invites.json`, 0600).
+  Whoever opens the link first gets the key, so it is sent to one person. The key is made on their device, saved there before the host
+  hears of it, and the host gets its hash. Neither the owner nor the host's disk ever has it.
+* **The owner sees** every key's name, access, the day it was last used (`key-seen.json`) and whether it is on. Never a key or a hash, and no
+  chats. They can't change their own key or another owner's from the app: an owner is made, and removed, on the host itself.
+* **Deleting a key** (the person's own doing, or the owner's) deletes at once: its entry, connected servers, skills, background replies,
+  friendships, links, waiting messages and the public key. Results of media and agent tasks are sealed to the key and go within 48 hours. The name
+  is overwritten in the usage and service logs; a hash of it stays 3 days so nobody else gets the name meanwhile. Friends keep their own copies of
+  messages, with the name. Not touched: a home base (its owner removes people there; a guest leaves with Delete My Key).
 
 ## Who sees a key when it is made (2026-12-11)
 
 Keys used to be made on the host (`local-ai-router.sh key add`) and handed on by whoever
-made them, so they had seen them. Now a key can be made in the person's own browser:
+made them, so they had seen them. Now a key is made in the person's own browser or app, with an invite (above) or:
 
-* **Requesting a key.** The chat page makes the key (24 random bytes) in the browser and
+* **Requesting a key**, on a host whose owner lets strangers ask. The chat page makes the key (24 random bytes) in the browser and
   sends `POST /v1/key-requests` with only its SHA-256, a name and a note; no key is needed
   to ask. An **approver** (a key marked `"approver": true` in `router-keys.json`, set with
   `local-ai-router.sh key approver NAME on`; the admin key too) sees the request in the chat
@@ -467,6 +483,8 @@ People with a key can write to each other from the chat page and the iPhone app 
 | Agents | No model, agent, memory or schedule reads a message. It reaches one only when you press Share, pick a chat and send it yourself; it is then quoted and marked as your friend's words, and the host's models read it like anything else in a chat. An agent on the host can't reach `/v1/friends` (its token only calls models). |
 | Files from a friend | Pictures are shown; anything else is only offered as a download, never opened. |
 | Notifications | Your home base sends them: who wrote, never what; and when a new device asks to join yours. |
+| Blocking | Ends the friendship; no link connects the two until it is lifted. The other person isn't told. The host stores who blocked whom. |
+| Reporting | The reporter's device sends the host's owner a reason, a note and the messages they ticked, in the clear; pictures never. Kept 90 days or until the owner deletes it. Nobody can check that a shown message is real: the host can't open the locked one. |
 | Limits | 60 messages in 10 minutes, 11 MB of files per message, 400 MB from one friend and 1 GB in all within the 30 days. |
 | Replacing a key | Changes nothing about the messages: they never depended on it. |
 

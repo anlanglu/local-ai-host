@@ -61,7 +61,7 @@ def read_conf(path):
 def scratch_launcher(key, max_ctx, overrides=()):
     """Copy of the launcher whose conf has CONTEXT_WINDOW raised for the test,
     plus any --set KEY=VALUE overrides (e.g. MTP=no for an A/B run)."""
-    sh(f"rm -rf '{BENCH}/run' && mkdir -p '{BENCH}/run' && cp '{REPO}/local-ai-serve.sh' '{BENCH}/run/' "
+    sh(f"rm -rf '{BENCH}/run' && mkdir -p '{BENCH}/run' && cp '{REPO}/local-ai-serve.sh' '{REPO}/local_ai_models.py' '{BENCH}/run/' "
        f"&& cp -R '{REPO}/model-config' '{BENCH}/run/'")
     path = f"{BENCH}/run/model-config/{key}.conf"
     text = open(path).read()

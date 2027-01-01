@@ -41,7 +41,7 @@ Allocate the next free port above the media services. In use:
 8008 qwen4 and 8011 qwen4ou since 2026-12-14, 8010, 8013; 8003 inkling, 8015 gemma4u and 8016 gemma4
 since 2026-12-22; 8014 qwen48 and 8017 glimmer since 2026-12-26) and of the retired image service (8006,
 2026-12-19) are not reused, so old logs
-(`request-log-<port>.jsonl`) never mix two models. Next free: **8020+**.
+(`request-log-<port>.jsonl`) never mix two models. Next free: **8022+** (8020 and 8021 are the optional Qwen3.5 9B and 4B).
 (`setup/newhost.py` starter confs also count up from 8013, skipping ports in use.)
 Verify on the host: `lsof -iTCP:<port> -sTCP:LISTEN`.
 

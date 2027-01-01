@@ -103,11 +103,12 @@ def hist(values, buckets, max_val):
 # usage.jsonl. Requests that arrive without a provider prefix log the model id,
 # sometimes in the provider field; those map back to their model.
 import re as _re
+import local_ai_models
 RETIRED = "retired"
 CURRENT_PROVIDERS = set()
 MODEL_ID_TO_PROVIDER = {}
 PORT_TO_MODEL = {}
-for _p in sorted(glob.glob(os.path.join(os.path.dirname(os.path.abspath(__file__)), "model-config", "*.conf"))):
+for _p in map(str, local_ai_models.conf_files()):
     _t = open(_p).read()
     _get = lambda k: (_re.search(r'(?m)^%s="?([^"\n]+)"?' % k, _t) or [None, None])[1]
     _pr, _mid, _port, _name = _get("PROVIDER"), _get("MODEL_ID"), _get("PORT"), _get("NAME")
@@ -163,7 +164,8 @@ from local_ai_keys import merged_names
 MERGE_KEYS = merged_names()
 
 def merge_key(name):
-    return MERGE_KEYS.get(name, name)
+    # a deleted key's name was overwritten in the logs (local_ai_forget): all of those are one bar
+    return "~" if str(name).startswith("~") else MERGE_KEYS.get(name, name)
 
 users = defaultdict(list)
 for r in usage_records:
@@ -488,6 +490,8 @@ def make_aliases(names):
     for n in names:
         if n == "admin":
             a = "Admin"
+        elif n == "~":
+            a = "Deleted keys"
         else:
             a = "".join(w[0].upper() for w in n.replace("(", " ").replace(")", " ").split()) or "?"
         seen[a] = seen.get(a, 0) + 1
@@ -733,7 +737,7 @@ def dig(rec, path):
 OTHER = "other"
 LEASE_KEYS = {"video": "media-video", "3d": "media-3d", "comfy": "media-comfy", "studio": "media-studio"}
 KEY_PROVIDER, KEY_BASE_GB = {}, {}
-for _p in glob.glob(os.path.join(os.path.dirname(os.path.abspath(__file__)), "model-config", "*.conf")):
+for _p in map(str, local_ai_models.conf_files()):
     _t = open(_p).read()
     _pr = _re.search(r'(?m)^PROVIDER="?([^"\n]+)"?', _t)
     _b = _re.search(r'(?m)^BASE_GB="?([0-9.]+)"?', _t)

@@ -7,7 +7,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$HOME/.local_ai/logs"
 
-case " $* " in *" --check "*|*" export "*|*" move "*|*" -h "*|*" --help "*) light=1 ;; *) light=0 ;; esac
+case " $* " in *" --check "*|*" export "*|*" move "*|*" update "*|*" remove "*|*" -h "*|*" --help "*) light=1 ;; *) light=0 ;; esac
 
 if [ "$(uname -m)" != arm64 ]; then
   echo "This needs an Apple Silicon Mac." >&2; exit 1

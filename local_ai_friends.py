@@ -19,8 +19,13 @@ A person is a key's entry in router-keys.json under an id of its own ("f_..."), 
 replaced key (the entry's "replaced" hashes say it is the same person; rekey()) and a renamed one (the
 same hash). A new key that gets an old name is a new person.
 
-What the host knows (~/.local_ai/friends.db, 0600): who is connected with whom, and each message's time,
-size, direction and number of files. Never logged: any of that.
+Someone unwanted can be blocked (ends the friendship; neither can connect with the other again until whoever
+blocked lifts it, and the blocked person isn't told) and reported. A report goes to the host's owner, who
+decides about keys here: the person's reason, and only the messages they chose to show, as their own device opened
+them. The host keeps a report REPORT_DAYS; the other person never learns of it from the host.
+
+What the host knows (~/.local_ai/friends.db, 0600): who is connected with whom, who blocked whom, reports, and each
+message's time, size, direction and number of files. Never logged: any of that.
 
 Every change that concerns someone gets the next number of one counter: `seq` for a message (or a
 deletion), `rev` for their list of friends (and for a device being added). A device asks for everything
@@ -64,6 +69,10 @@ WAITERS = 16                            # of one person's devices waiting at onc
 BATCH, BATCH_BYTES = 100, 4 * 1024 * 1024   # one answer to "what is new"
 ADD_S = 600                             # adding a device has to be done in this time
 ADDS_OPEN, ADDS_HOUR = 3, 12            # of one person
+REASONS = ("spam", "harassment", "sexual", "violence", "illegal", "other")
+REPORTS_DAY = 10                        # one person's
+REPORT_DAYS = 90
+SHOWN_MAX, SHOWN_TEXT = 20, 4000        # messages in a report, and how much of each
 HEX32_RE = re.compile(r"^[0-9a-f]{64}$")        # a public key, a proof
 NONCE_RE = re.compile(r"^[0-9a-f]{32}$")
 BOND_RE = re.compile(r"^[0-9a-f]{16}$")
@@ -85,6 +94,9 @@ CREATE TABLE IF NOT EXISTS msgs (seq INTEGER, id TEXT, pid TEXT, peer TEXT, mine
 CREATE INDEX IF NOT EXISTS msgs_seq ON msgs (pid, seq);
 CREATE INDEX IF NOT EXISTS msgs_peer ON msgs (pid, peer, at);
 CREATE TABLE IF NOT EXISTS files (pid TEXT, id TEXT, n INTEGER, body BLOB, PRIMARY KEY (pid, id, n));
+CREATE TABLE IF NOT EXISTS blocks (pid TEXT, other TEXT, at INTEGER, PRIMARY KEY (pid, other));
+CREATE TABLE IF NOT EXISTS reports (id TEXT PRIMARY KEY, pid TEXT, other TEXT, name TEXT, about TEXT, at INTEGER,
+                                    reason TEXT, note TEXT, shown TEXT);
 CREATE TABLE IF NOT EXISTS counter (n INTEGER, epoch TEXT);
 """
 
@@ -292,6 +304,10 @@ class Friends:
             lid, maker, name, mpub, mmac, mkeep = self._link(b.get("look"))
             if maker == pid:
                 raise FriendsError(400, "this is your own friend link: send it to someone else")
+            if self.one("SELECT 1 FROM blocks WHERE pid = ? AND other = ?", pid, maker):
+                raise FriendsError(409, "you blocked this person: unblock them first", "blocked")
+            if self.one("SELECT 1 FROM blocks WHERE pid = ? AND other = ?", maker, pid):       # they aren't told
+                raise FriendsError(404, "this friend link was used already, cancelled or has expired: ask for a new one", "not_found")
             if self.pub_of(pid) != pub or self.pub_of(maker) != mpub:
                 raise FriendsError(409, "your messages with friends are set up on another device", "conflict")
             if not self._friends(pid, maker):
@@ -397,10 +413,12 @@ class Friends:
                     f["gone"] = True
                 out.append(f)
             me = {"id": pid, "name": self.name_of(pid), "pub": self.pub_of(pid)}
+            blocked = [{"id": r[0], "name": self.name_of(r[0]), "at": r[1]} for r in self.db.execute(
+                "SELECT other, at FROM blocks WHERE pid = ? ORDER BY at", (pid,))]
             adding = [{"id": v["id"], "label": v["label"], "state": v["state"], "at": int(v["made"] * 1000)}
                       for v in self._adds(pid) if v["state"] in ("asked", "answered", "shown")]
         out.sort(key=lambda f: -((f["last"] or {}).get("at") or f["since"]))
-        return {"me": me, "friends": out, "removed": removed, "adding": adding, "epoch": self.epoch, "rev": rev, "cursor": seq, "keep_days": KEEP_DAYS,
+        return {"me": me, "friends": out, "removed": removed, "blocked": blocked, "reasons": list(REASONS), "adding": adding, "epoch": self.epoch, "rev": rev, "cursor": seq, "keep_days": KEEP_DAYS,
                 "limits": {"text": TEXT_MAX, "files": FILES_MAX, "bytes": FILES_BYTES}}
 
     def remove(self, pid: str, other: str) -> None:
@@ -415,6 +433,84 @@ class Friends:
                             (pid, pid, other))
             self.db.execute("DELETE FROM msgs WHERE pid = ? AND peer = ?", (pid, other))
             self.bump(pid, other)
+
+    def block(self, pid: str, other: str) -> None:
+        """Ends it, if they are connected, and keeps it ended. Someone who isn't a friend any more can be blocked too."""
+        with self.tx():
+            if not PID_RE.match(str(other)) or other == pid or not self.one("SELECT 1 FROM friends WHERE pid = ? AND other = ?", pid, other):
+                raise FriendsError(404, "you were never connected with this person", "not_found")
+            self.db.execute("INSERT OR IGNORE INTO blocks VALUES (?, ?, ?)", (pid, other, int(time.time() * 1000)))
+            self.bump(pid)
+        try:
+            self.remove(pid, other)
+        except FriendsError:
+            pass                        # removed before
+
+    def unblock(self, pid: str, other: str) -> None:
+        with self.tx():
+            if not self.db.execute("DELETE FROM blocks WHERE pid = ? AND other = ?", (pid, str(other))).rowcount:
+                raise FriendsError(404, "this person isn't blocked", "not_found")
+            self.bump(pid)
+
+    def report(self, pid: str, other: str, b: dict) -> dict:
+        reason = b.get("reason")
+        if reason not in REASONS:
+            raise FriendsError(400, "reason is one of: " + ", ".join(REASONS))
+        note = CTRL_RE.sub("", b.get("note") if isinstance(b.get("note"), str) else "").strip()[:2000]
+        shown = []
+        for m in (b.get("messages") if isinstance(b.get("messages"), list) else [])[:SHOWN_MAX]:
+            if isinstance(m, dict) and isinstance(m.get("text"), str):
+                at = m.get("at")
+                shown.append({"at": int(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else 0,
+                              "from": "me" if m.get("from") == "me" else "them",
+                              "text": CTRL_RE.sub("", m["text"])[:SHOWN_TEXT],
+                              "files": m["files"] if isinstance(m.get("files"), int) and 0 <= m["files"] <= FILES_MAX else 0})
+        t = int(time.time() * 1000)
+        with self.tx():
+            if not PID_RE.match(str(other)) or not self.one("SELECT 1 FROM friends WHERE pid = ? AND other = ?", pid, other):
+                raise FriendsError(404, "you were never connected with this person", "not_found")
+            if self.one("SELECT count(*) FROM reports WHERE pid = ? AND at > ?", pid, t - 86400_000)[0] >= REPORTS_DAY:
+                raise FriendsError(429, "that's a lot of reports for one day: try again tomorrow", "rate_limited")
+            rid = "r_" + secrets.token_hex(8)
+            self.db.execute("INSERT INTO reports VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            (rid, pid, other, self.name_of(pid), self.name_of(other), t, reason, note, json.dumps(shown, ensure_ascii=False)))
+        return {"id": rid, "reported": True}
+
+    def reports(self) -> list:
+        """For the host's owner. The newest first."""
+        self.sweep()
+        with self.lock:
+            return [{"id": r[0], "by": r[1], "about": r[2], "at": r[3], "reason": r[4], "note": r[5], "messages": json.loads(r[6])}
+                    for r in self.db.execute("SELECT id, name, about, at, reason, note, shown FROM reports ORDER BY at DESC")]
+
+    def report_done(self, rid: str) -> None:
+        with self.tx():
+            if not self.db.execute("DELETE FROM reports WHERE id = ?", (str(rid),)).rowcount:
+                raise FriendsError(404, "no such report", "not_found")
+
+    def forget(self, hashes) -> int:
+        """This person's key was deleted for good. What their friends have stays with them, to read only."""
+        n = 0
+        for h in [str(x) for x in hashes if x]:
+            with self.tx():
+                row = self.one("SELECT pid FROM people WHERE hash = ?", h)
+                if not row:
+                    continue
+                pid, n = row[0], n + 1
+                others = [r[0] for r in self.db.execute("SELECT other FROM friends WHERE pid = ?", (pid,))]
+                self.db.execute("UPDATE friends SET ended = 1 WHERE other = ?", (pid,))
+                for sql in ("DELETE FROM friends WHERE pid = ?", "DELETE FROM msgs WHERE pid = ?", "DELETE FROM files WHERE pid = ?",
+                            "DELETE FROM links WHERE pid = ?", "DELETE FROM blocks WHERE pid = ?", "DELETE FROM reports WHERE pid = ?"):
+                    self.db.execute(sql, (pid,))
+                # the id stays, for the friends who still have messages from it: no key, and no public key
+                self.db.execute("UPDATE people SET hash = ?, pub = NULL WHERE pid = ?", ("gone:" + pid, pid))
+                if not self.one("SELECT 1 FROM friends WHERE other = ? AND removed = 0", pid):
+                    self.db.execute("DELETE FROM people WHERE pid = ?", (pid,))
+                self.adds = {k: v for k, v in self.adds.items() if v["pid"] != pid}
+                self.sent.pop(pid, None)
+                self.added.pop(pid, None)
+                self.bump(*others)
+        return n
 
     def read(self, pid: str, other: str, at) -> dict:
         if isinstance(at, bool) or not isinstance(at, (int, float)):
@@ -563,6 +659,7 @@ class Friends:
                             "AND msgs.id = files.id AND msgs.at < ?)", (old,))
             n = self.db.execute("DELETE FROM msgs WHERE at < ?", (old,)).rowcount
             self.db.execute("DELETE FROM links WHERE exp < ?", (t,))
+            self.db.execute("DELETE FROM reports WHERE at < ?", (int((t - REPORT_DAYS * 86400) * 1000),))
             for pid in [p for p, ts in self.sent.items() if not ts or t - ts[-1] > RATE_S]:
                 self.sent.pop(pid, None)
         return n
@@ -647,12 +744,20 @@ def route(f: Friends, method: str, parts: list, query: dict, name: str, raw_key:
             return 201, f.send(pid, parts[0], body())
         if len(parts) == 2 and parts[1] == "read":
             return 200, f.read(pid, parts[0], body().get("at"))
+        if len(parts) == 2 and parts[1] == "block":
+            f.block(pid, parts[0])
+            return 200, {"blocked": True}
+        if len(parts) == 2 and parts[1] == "report":
+            return 201, f.report(pid, parts[0], body())
     elif method == "DELETE":
         if len(parts) == 2 and parts[0] == "links":
             f.link_cancel(pid, parts[1])
             return 200, {"cancelled": True}
         if len(parts) == 2 and parts[0] == "messages":
             return 200, f.delete(pid, parts[1])
+        if len(parts) == 2 and parts[1] == "block":
+            f.unblock(pid, parts[0])
+            return 200, {"unblocked": True}
         if len(parts) == 1:
             f.remove(pid, parts[0])
             return 200, {"removed": True}

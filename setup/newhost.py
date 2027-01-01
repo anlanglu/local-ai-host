@@ -6,7 +6,9 @@ guide is setup/README.md. Uses only the standard library on the system Python 3.
 checks before it acts, so the whole thing can be re-run after any failure; it picks up where it
 stopped.
 
-  new-host.sh --ram 256 --copy-from anlanglu@169.254.12.162       copy from the old host
+  new-host.sh                                                     a host of your own: picks a model that fits
+  new-host.sh update | remove                                     bring it up to date | take it off this Mac
+  new-host.sh --ram 256 --copy-from you@old-host.local            copy from the old host
   new-host.sh --ram 256 --data-dir /Volumes/Models/local-ai ...      big folders on another drive
   new-host.sh --ram 256 --download                                download from Hugging Face
   new-host.sh --ram 256 ... --check                               show the plan, change nothing
@@ -15,6 +17,7 @@ stopped.
 
 Access always starts from a blank slate: a new admin key, no named keys, classes from
 setup/model-classes.default.json and a fresh Tailscale login. Nothing access-related is copied.
+The first key is the owner's: an invite link printed at the end. Everyone else gets theirs from the owner.
 """
 from __future__ import annotations
 
@@ -44,7 +47,26 @@ LOG_PATH = MT / "logs" / "setup.log"
 STORAGE_FILE = MT / "storage.json"
 PUBLIC_URL_FILE = MT / "public-url"
 HOST_FILE = MT / "host.json"          # the name and chat page the router tells apps (GET /router/info)
-GITHUB = "https://github.com/anlanglu"
+
+
+def _github() -> str:
+    """Where the other two repos are: beside the one this was cloned from, so a fork stays a fork."""
+    try:
+        u = subprocess.run(["git", "-C", str(REPO), "remote", "get-url", "origin"], capture_output=True, text=True).stdout.strip()
+    except OSError:
+        u = ""
+    m = re.match(r"^(?:https://github\.com/|git@github\.com:)([A-Za-z0-9-]+)/", u)
+    return "https://github.com/" + (m.group(1) if m else "anlanglu")
+
+
+GITHUB = _github()
+# launchd job names: the repo's plists carry the first host's; a new host has neutral ones
+OLD_LABEL, LABEL = "com.anlanglu.local-ai-", "com.local-ai.host-"
+# This host updates only when its owner says so (new-host.sh update): sync-website.sh looks for this file.
+NO_AUTO_UPDATE = MT / "no-auto-update"
+MODELS_FILE = MT / "models.json"                # which models this host has (local_ai_models.py)
+# A host of one's own starts with the first of these that fits: key, GB of RAM from which on
+STARTERS = (("qwen9b", 24), ("qwen4b", 16))
 BREW = "/opt/homebrew/bin/brew"
 PY312 = "/opt/homebrew/bin/python3.12"
 TS = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
@@ -241,11 +263,17 @@ class Plan:
                 die(f"--place takes name=path (got {p})")
             k, v = p.split("=", 1)
             self.place[k.strip()] = Path(v).expanduser()
-        self.budget = None
+        self.budget, self.margin = None, 6
         self.notes = []
 
     def _choose_models(self) -> list:
         confs = all_confs()
+        if getattr(self.a, "own", False) and not getattr(self.a, "models", None):
+            key = next((k for k, least in STARTERS if self.a.ram >= least), None)
+            if key is None:
+                die(f"this Mac has {self.a.ram} GB of memory; a host needs at least {STARTERS[-1][1]} GB")
+            return [c for c in confs if c["key"] == key]
+        confs_usual = [c for c in confs if c["conf"].get("OPTIONAL") != "yes"]
         links = getattr(self.a, "models", None)
         if links:
             chosen = []
@@ -258,7 +286,7 @@ class Plan:
                     self.unknown_links.append((org, repo))
             return chosen
         retired_ok = getattr(self.a, "include_retired", False)
-        return [c for c in confs
+        return [c for c in confs_usual
                 if retired_ok or self.classes.get(c["key"], "unrestricted") != "deprecated"]
 
     def stacks(self) -> list:
@@ -298,8 +326,10 @@ def build_items(plan: Plan) -> list:
                                                         for m in plan.models
                                                         for k in ("MTP_DRAFTER", "DFLASH_DRAFTER")} - {""})]
     packs += [f"{o}--{r}" for o, r in plan.unknown_links]
+    # 190: the 3 usual models + 1 drafter, 2026-12-26; a model's files are smaller than the memory it takes
+    chat_gb = 190 if not (plan.a.own or plan.a.models) else round(sum(m["base_gb"] for m in plan.models) + 40 * len(plan.unknown_links), 1)
     items = [
-        Item("models", MT / "models", "chat", 190, only=packs),   # 3 chat models + 1 drafter, 2026-12-26
+        Item("models", MT / "models", "chat", chat_gb, only=packs),
         Item("comfyui", MT / "comfyui", "comfy", 586, split="ComfyUI/models", venvs=[".venv"],
              excludes=["/ComfyUI/output/", "/ComfyUI/input/", "/ComfyUI/temp/"]),
         Item("comfyui-kit-v3", MT / "comfyui-kit-v3", "comfy", 0.1, venvs=[".venv"],
@@ -666,11 +696,12 @@ def memory_plan(plan: Plan) -> None:
     real = real_ram_gb()
     if real and abs(real - ram) > max(4, ram * 0.05):
         log(f"NOTE: --ram {ram} but this Mac has {real} GB. Using {ram} as asked.")
-    plan.budget = int(min(round(ram * 0.78), ram - 24))
-    if plan.budget < 16:
-        die(f"--ram {ram} leaves a router budget of {plan.budget} GB; at least 48 GB of RAM is needed")
-    log(f"Memory: {ram} GB RAM -> router budget {plan.budget} GB (macOS keeps {ram - plan.budget} GB), "
-        f"margin 6 GB")
+    # a big host leaves macOS 24 GB; a small one runs one small model and nothing else
+    plan.budget = int(min(round(ram * 0.78), ram - 24)) if ram >= 48 else ram - 9
+    plan.margin = 6 if ram >= 48 else 2
+    if plan.budget < 7:
+        die(f"{ram} GB of memory isn't enough for a host; it needs 16 GB")
+    log(f"Memory: {ram} GB RAM -> {plan.budget} GB for models (macOS keeps {ram - plan.budget} GB), margin {plan.margin} GB")
     for st, need in LEASES.items():
         if st in plan.skip:
             continue
@@ -771,7 +802,7 @@ def install_base(plan: Plan) -> None:
     engines = {m["engine"] for m in plan.models}
     if "omlx" in engines and not shutil.which("omlx", path="/opt/homebrew/bin"):
         brew("tap", "jundot/omlx", "https://github.com/jundot/omlx")
-        brew("install", "jundot/omlx/omlx", "--with-custom-kernel")
+        brew("install", "jundot/omlx/omlx", *([] if plan.a.own else ["--with-custom-kernel"]))
     if "omlx" in engines:
         pys = sorted(Path("/opt/homebrew/Cellar/omlx").glob("*/libexec/bin/python3*"))
         pys = [p for p in pys if re.search(r"python3\.\d+$", p.name)]
@@ -798,7 +829,7 @@ def install_base(plan: Plan) -> None:
 
 def install_repos() -> None:
     stage("Repos")
-    if REPO != HOME / "repos" / "local-ai-host":
+    if REPO != (HOME / "repos" / "local-ai-host").resolve():
         die(f"this script must run from ~/repos/local-ai-host (it is at {REPO}); the services "
             f"expect that path. Clone it with: git clone {GITHUB}/local-ai-host ~/repos/local-ai-host")
     for name in ("local-ai-client", "timeshare-website"):
@@ -1083,11 +1114,15 @@ def download_all(plan: Plan, items: list, only_missing_jobs=None) -> None:
                               "~/.local_ai/comfyui-kit-v3) or use --copy-from")
 
 
+def conf_key(repo: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", repo.lower())[:12] or "newmodel"
+
+
 def starter_confs(plan: Plan) -> None:
     """A model link that matches no config gets a provisional starter config to commit."""
     if not plan.unknown_links:
         return
-    out = MT / "new-confs"
+    out = MT / "model-config"           # this host's own settings (local_ai_models.py)
     out.mkdir(parents=True, exist_ok=True)
     used = {int(c["conf"].get("PORT", 0) or 0) for c in all_confs()}
     port = 8013
@@ -1097,9 +1132,11 @@ def starter_confs(plan: Plan) -> None:
         used.add(port)
         d = MT / "models" / f"{org}--{repo}"
         size = (local_probe([{"path": str(d), "size": True}])[0].get("size") or [0])[0] / 1e9
-        key = re.sub(r"[^a-z0-9]+", "", repo.lower())[:12] or "newmodel"
+        key = conf_key(repo)
+        if (out / f"{key}.conf").exists():
+            continue                        # it may have been measured and changed since
         lines = [f"# PROVISIONAL starter config from setup/newhost.py for {org}/{repo}.",
-                 "# Measure it (benchmark/run.sh), adjust, then commit it to model-config/.",
+                 "# The memory numbers are guesses on the safe side: measure it with benchmark/run.sh and adjust.",
                  f'NAME="{repo}"', f'MODEL_ORG="{org}"', f'PACK="{repo}"', f"PORT={port}",
                  f'MODEL_ID="local-ai-{key}"', f'PROVIDER="local-ai-{key}"',
                  f"BASE_GB={max(8, round(size * 1.2 + 4))}", "KV_KIB=64",
@@ -1107,7 +1144,7 @@ def starter_confs(plan: Plan) -> None:
                  f'NOTE="provisional, unmeasured"']
         lines[2:2] = ["ENGINE=omlx", "TRUST_REMOTE_CODE=yes"]
         (out / f"{key}.conf").write_text("\n".join(lines) + "\n")
-        plan.notes.append(f"{org}/{repo} has no config yet: starter at {out / (key + '.conf')} "
+        plan.notes.append(f"{org}/{repo} is new to this software: its settings at {out / (key + '.conf')} are careful guesses "
                           f"(see skills/adding-a-model)")
 
 
@@ -1115,7 +1152,7 @@ def starter_confs(plan: Plan) -> None:
 
 def _subst(v):
     if isinstance(v, str):
-        return v.replace("/Users/anlanglu", str(HOME))
+        return v.replace("/Users/anlanglu", str(HOME)).replace(OLD_LABEL, LABEL)
     if isinstance(v, list):
         return [_subst(x) for x in v]
     if isinstance(v, dict):
@@ -1127,8 +1164,8 @@ def build_plists(plan: Plan) -> dict:
     out = {}
     st = plan.stacks()
     for src in sorted((REPO / "launchd").glob("*.plist")):
-        label = src.stem
-        svc = label.split("local-ai-", 1)[-1]
+        svc = src.stem[len(OLD_LABEL):]
+        label = LABEL + svc
         if svc in SKIP_SERVICES:
             continue
         if SERVICE_STACK.get(svc) and SERVICE_STACK[svc] not in st:
@@ -1139,7 +1176,7 @@ def build_plists(plan: Plan) -> dict:
         if svc == "router":
             env = d.setdefault("EnvironmentVariables", {})
             env["LOCAL_AI_ROUTER_BUDGET_GB"] = str(plan.budget)
-            env["LOCAL_AI_ROUTER_MARGIN_GB"] = "6"
+            env["LOCAL_AI_ROUTER_MARGIN_GB"] = str(plan.margin)
         if svc in GUARDED_SERVICES:
             d["ProgramArguments"] = ["/bin/bash", str(SETUP / "wait-for-data.sh")] + d["ProgramArguments"]
         out[label] = plistlib.dumps(d)
@@ -1156,12 +1193,17 @@ def install_launchd(plan: Plan) -> list:
     LAUNCH_AGENTS.mkdir(parents=True, exist_ok=True)
     (MT / "logs").mkdir(parents=True, exist_ok=True)
     plists = build_plists(plan)
-    order = sorted(plists, key=lambda l: (not l.endswith("local-ai-router"), l))
+    order = sorted(plists, key=lambda l: (l != LABEL + "router", l))
     for label in order:
         path = LAUNCH_AGENTS / f"{label}.plist"
         data = plists[label]
         same = path.exists() and path.read_bytes() == data
         if same and launchd_loaded(label):
+            # run again: what it reads at its start (the models, the name) may have changed
+            if label == LABEL + "router":
+                run(["/usr/bin/python3", REPO / "local-ai-router.py", "queue-restart"], check=False, quiet=True)
+            else:
+                run(["launchctl", "kickstart", "-k", f"gui/{UID}/{label}"], check=False, quiet=True)
             continue
         if launchd_loaded(label):
             subprocess.run(["launchctl", "bootout", f"gui/{UID}/{label}"], capture_output=True)
@@ -1173,17 +1215,21 @@ def install_launchd(plan: Plan) -> list:
     return order
 
 
-def install_access() -> None:
+def install_access(plan: Plan) -> None:
     stage("Access (blank slate)")
     cls = MT / "model-classes.json"
     if not cls.exists():
         shutil.copy2(SETUP / "model-classes.default.json", cls)
         log("  model classes from setup/model-classes.default.json")
+    if plan.a.own or plan.a.models:
+        keys = [m["key"] for m in plan.models] + [conf_key(r) for _, r in plan.unknown_links]
+        MODELS_FILE.write_text(json.dumps({"use": keys}) + "\n")
+        log("  models on this host: " + ", ".join(keys) + f"  ({MODELS_FILE})")
+    NO_AUTO_UPDATE.touch()
     for old in ("router-keys.json",):
         if (MT / old).exists():
             log(f"  NOTE: {MT / old} already exists and is kept")
-    log("  the router makes a new admin key (~/.local_ai/router.key) on its first start; add "
-        "people with: ./local-ai-router.sh key add <name>")
+    log("  the router makes a new admin key (~/.local_ai/router.key) on its first start")
 
 
 # ---------------------------------------------------------------- tailscale
@@ -1227,7 +1273,16 @@ def setup_tailscale(plan: Plan) -> str:
     status = out_of([TS, "funnel", "status"])
     if "Funnel on" not in status:
         log("  NOTE: Funnel is not on yet; run `tailscale funnel status` to see why")
+    sleep_note(plan)
     return url
+
+
+def sleep_note(plan: Plan) -> None:
+    """A Mac that sleeps is no host."""
+    m = re.search(r"(?m)^ sleep\s+(\d+)", out_of(["pmset", "-g"]))
+    if m and m.group(1) != "0":
+        plan.notes.append("this Mac goes to sleep, and nobody can reach it then: System Settings > Energy (or Battery > Options) > "
+                          "Prevent automatic sleeping when the display is off")
 
 
 def write_host_file(name: str, web: str) -> None:
@@ -1352,7 +1407,7 @@ def cmd_setup(a) -> None:
     fits = storage_table(plan, items, jobs)
     drives_ok = check_drives(plan, items)
     if a.check:
-        if REPO != HOME / "repos" / "local-ai-host":
+        if REPO != (HOME / "repos" / "local-ai-host").resolve():
             log(f"  NOTE: the real run must start from ~/repos/local-ai-host (this copy is at {REPO})")
         log("")
         log("Check only: nothing was changed." + ("" if fits and drives_ok else
@@ -1363,6 +1418,8 @@ def cmd_setup(a) -> None:
             "use --data-dir/--place or --skip")
     if not a.yes and not ask("Go ahead?", default_no=False):
         return
+    if a.own and not a.name and sys.stdin.isatty():
+        a.name = input("What should people see this host called? (for example: Garden Host) ").strip()
 
     install_repos()
     install_base(plan)
@@ -1391,9 +1448,10 @@ def cmd_setup(a) -> None:
             download_all(plan, items, missing)
     starter_confs(plan)
     install_engines(plan)
-    install_access()
-    install_launchd(plan)
+    install_access(plan)
+    # the address and the name first: the services read them when they start
     url = setup_tailscale(plan)
+    install_launchd(plan)
     problems = verify(plan, url)
     if a.benchmark:
         stage("Benchmark (about an hour)")
@@ -1412,13 +1470,72 @@ def summary(plan: Plan, url: str, problems: list) -> None:
     old = (SETUP / "HOST_URL").read_text().strip() if (SETUP / "HOST_URL").exists() else ""
     log("")
     log(f"Public URL: {url}")
-    log("Next steps (cutover):")
-    log("  1. Make your own key and try it:  cd ~/repos/local-ai-host && ./local-ai-router.sh key add <you>")
-    if old and url and old != url:
-        log(f"  2. Point the website at the new host:  setup/set-host-url.sh {url} --push")
-    log("  3. Give everyone a new key (key add <name>); they rerun the installer with it.")
-    log("  4. On the old host: stop its services, turn Funnel off, remove it from the tailnet.")
+    link = owner_invite()
+    if link:
+        log("")
+        log("Your own key: open this link on your iPhone (then tap Open in the L&S App), or in a browser. It works once.")
+        print(f"\n  {link}\n", flush=True)      # a key's worth: on the screen, not in the log
+    log("Everyone else gets a key from you: in the app or on the chat page, Settings > Key > People with a Key.")
+    if plan.a.copy_from:
+        log("Moving from an old host:")
+        if old and url and old != url:
+            log(f"  1. Point the website at the new host:  setup/set-host-url.sh {url} --push")
+        log("  2. Invite everyone again; they rerun the installer with the new key.")
+        log("  3. On the old host: stop its services, turn Funnel off, remove it from the tailnet.")
     log(f"Re-run this command any time; it only does what is missing. Log: {LOG_PATH}")
+
+
+def owner_invite() -> str:
+    """A link for the first key, the owner's. "" when there is an owner already."""
+    try:
+        keys = json.loads((MT / "router-keys.json").read_text()).get("keys") or {}
+    except (OSError, ValueError, AttributeError):
+        keys = {}
+    if any(isinstance(m, dict) and m.get("approver") for m in keys.values()):
+        return ""
+    name = (out_of(["id", "-F"]) or USER).strip()
+    out = out_of(["/usr/bin/python3", REPO / "local-ai-router.py", "key", "invite", name, "--owner"])
+    m = re.search(r"https?://\S+#invite=mti_\S+", out)
+    return m.group(0) if m else ""
+
+
+def host_jobs() -> list:
+    return sorted(p.stem for p in LAUNCH_AGENTS.glob(LABEL + "*.plist"))
+
+
+def cmd_update() -> None:
+    """The newest version of the software, then every service once more. Models and settings stay."""
+    if not NO_AUTO_UPDATE.exists():
+        die("this host updates by itself")
+    for name in ("local-ai-host", "local-ai-client", "timeshare-website"):
+        d = HOME / "repos" / name
+        before = out_of(["git", "-C", d, "rev-parse", "--short", "HEAD"])
+        run(["git", "-C", d, "pull", "-q", "--ff-only"])
+        now = out_of(["git", "-C", d, "rev-parse", "--short", "HEAD"])
+        log(f"  {name}: " + ("already the newest" if now == before else f"{before} -> {now}"))
+    log("Restarting; replies being written are finished first")
+    run(["/usr/bin/python3", REPO / "local-ai-router.py", "queue-restart"], check=False)
+    for label in host_jobs():
+        if label != LABEL + "router":
+            run(["launchctl", "kickstart", "-k", f"gui/{UID}/{label}"], check=False, quiet=True)
+    log("Done")
+
+
+def cmd_remove() -> None:
+    """Stops being a host: the services and the public address go. Models, keys and logs stay in ~/.local_ai."""
+    jobs = host_jobs()
+    if not jobs:
+        die("this Mac isn't a host set up by this script")
+    if not ask(f"Stop {len(jobs)} services and take this host off the internet? People can't use it any more.", default_no=True):
+        return
+    for path, _target, _st in ROUTES:
+        run([TS, "funnel", "--set-path", path, "off"], check=False, quiet=True)
+    for label in jobs:
+        run(["launchctl", "bootout", f"gui/{UID}/{label}"], check=False, quiet=True)
+        (LAUNCH_AGENTS / f"{label}.plist").unlink()
+    run([REPO / "local-ai-router.sh", "stop"], check=False, quiet=True)
+    log("Done. To delete everything it kept (models, keys, logs): rm -rf ~/.local_ai ~/repos/local-ai-host "
+        "~/repos/local-ai-client ~/repos/timeshare-website")
 
 
 def cmd_export(a) -> None:
@@ -1493,7 +1610,12 @@ def main(argv=None) -> None:
         p.add_argument("--skip", default="")
         p.add_argument("--models")
         a = p.parse_args(argv)
+        a.own, a.ram = False, real_ram_gb()
         return cmd_export(a)
+    if argv[:1] == ["update"]:
+        return cmd_update()
+    if argv[:1] == ["remove"]:
+        return cmd_remove()
     if argv[:1] == ["move"]:
         p = argparse.ArgumentParser(prog="new-host.sh move")
         p.add_argument("move")
@@ -1503,7 +1625,7 @@ def main(argv=None) -> None:
         return cmd_move(a)
     p = argparse.ArgumentParser(prog="new-host.sh", description="Set up this Mac as a Local AI host. "
                                 "Guide: setup/README.md")
-    p.add_argument("--ram", type=int, required=True, help="RAM of this Mac in GB")
+    p.add_argument("--ram", type=int, default=real_ram_gb(), help="RAM of this Mac in GB (read from the Mac)")
     p.add_argument("--copy-from", help="old host over SSH (user@address) or a folder made by export")
     p.add_argument("--download", action="store_true", help="download from Hugging Face instead")
     p.add_argument("--download-missing", action="store_true",
@@ -1514,7 +1636,7 @@ def main(argv=None) -> None:
     p.add_argument("--include-retired", action="store_true", help="also bring the retired models")
     p.add_argument("--skip", default="", help="leave out stacks: video,3d,comfy,studio")
     p.add_argument("--kit", help="(with --download) folder holding a copy of the ComfyUI kit")
-    p.add_argument("--hostname", default="mtplx-host", help="Tailscale machine name")
+    p.add_argument("--hostname", default="local-ai", help="Tailscale machine name: the first part of the host's address")
     p.add_argument("--name", default="", help="what people see this host called in the app (public)")
     p.add_argument("--web", default="", help="your own chat page, if you have one: https://.../chat.html (public; "
                                              "without it, the copy this host serves is used)")
@@ -1526,6 +1648,11 @@ def main(argv=None) -> None:
     a = p.parse_args(argv)
     if a.download_missing and not a.copy_from:
         p.error("--download-missing goes with --copy-from")
+    # neither: someone's own first host, small and only chat
+    a.own = not a.copy_from and not a.download
+    if a.own:
+        a.download = True
+        a.skip = ",".join(s for s in STACKS if s != "chat")
     cmd_setup(a)
 
 

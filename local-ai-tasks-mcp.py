@@ -75,6 +75,7 @@ from typing import Optional
 import local_ai_agent
 import local_ai_connect
 import local_ai_health
+import local_ai_site
 import local_ai_skills
 
 try:
@@ -145,15 +146,7 @@ STILL_FINE = (f"This is normal, not a failure: a task takes {TASK_TAKES}. Don't 
               "every few minutes.")
 
 
-def public_url() -> str:
-    """This host's public URL; setup/newhost.py writes ~/.local_ai/public-url on a new host."""
-    try:
-        u = (MT / "public-url").read_text().strip().rstrip("/")
-        if u.startswith("https://"):
-            return u
-    except OSError:
-        pass
-    return "https://mtplx-host.taild96075.ts.net"
+public_url = local_ai_site.public_url
 
 
 class Config:

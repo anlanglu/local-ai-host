@@ -65,6 +65,8 @@ from typing import Optional
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import local_ai_site  # noqa: E402
+
 log = logging.getLogger("studio")
 
 HOME = Path.home()
@@ -94,8 +96,7 @@ VOICE_LEASE_WAIT_S = 90                             # for memory (the router let
 AUDIO_EXT = {"audio/webm": ".webm", "audio/ogg": ".ogg", "audio/mp4": ".m4a", "audio/x-m4a": ".m4a",
              "audio/aac": ".aac", "audio/mpeg": ".mp3", "audio/wav": ".wav", "audio/x-wav": ".wav",
              "video/webm": ".webm", "video/mp4": ".m4a"}
-CORS_ORIGINS = tuple(o.strip().rstrip("/") for o in os.environ.get(
-    "LOCAL_AI_CORS_ORIGINS", "https://luckysourdough.com,https://www.luckysourdough.com").split(",") if o.strip())
+CORS_ORIGINS = local_ai_site.cors_origins()
 
 
 def _cfg():
@@ -114,14 +115,7 @@ def _cfg():
     }
 
 
-def _public_url() -> str:
-    try:
-        u = (HOME / ".local_ai" / "public-url").read_text().strip().rstrip("/")
-        if u.startswith("https://"):
-            return u
-    except OSError:
-        pass
-    return "https://mtplx-host.taild96075.ts.net"
+_public_url = local_ai_site.public_url
 
 
 # Engine steps: venv, router lease (GB), time limit (s). Leases from the 2026-12-14 measurements
@@ -1237,6 +1231,8 @@ else:
 
 
 def selftest() -> int:
+    global CORS_ORIGINS
+    CORS_ORIGINS = ("https://example.org",)
     import hashlib
     import shutil
     import tempfile

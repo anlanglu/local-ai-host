@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import local_ai_models  # noqa: E402
 from local_ai_access import capability_class  # noqa: E402  (same rules as the router)
 
 HOME = Path(os.path.expanduser("~"))
@@ -32,7 +33,7 @@ def conf_base_gb(key: str) -> float | None:
     """BASE_GB from model-config/<key>.conf: the benchmarked resident size
     under load. The router's live figure is 0 while a model is unloaded."""
     try:
-        for line in (Path(__file__).resolve().parent / "model-config" / f"{key}.conf").read_text().splitlines():
+        for line in (local_ai_models.conf_file(key) or Path("/nowhere")).read_text().splitlines():
             if line.startswith("BASE_GB="):
                 return float(line.split("=", 1)[1].split("#")[0].strip().strip('"'))
     except (OSError, ValueError):

@@ -17,11 +17,12 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-CONFIG_DIR="$SCRIPT_DIR/model-config"
+# which settings files count on this host, and where they are: local_ai_models.py
+MODELS_PY="$SCRIPT_DIR/local_ai_models.py"
 
 usage() {
   local models
-  models=$(ls "$CONFIG_DIR" 2>/dev/null | sed 's/\.conf$//' | tr '\n' ' ')
+  models=$(python3 "$MODELS_PY" 2>/dev/null)
   echo "Usage: $(basename "${BASH_SOURCE[0]}") <model> [start|stop|status] [parallel=off|agent|throughput]" >&2
   echo "  <model>             one of: $models" >&2
   echo "  parallel=N          N concurrent requests, 1-16 (default: per model)" >&2
@@ -96,8 +97,8 @@ if [ -z "$MODEL" ]; then
   exit 2
 fi
 
-CONFIG="$CONFIG_DIR/$MODEL.conf"
-if [ ! -f "$CONFIG" ]; then
+CONFIG="$(python3 "$MODELS_PY" "$MODEL" || true)"
+if [ -z "$CONFIG" ] || [ ! -f "$CONFIG" ]; then
   echo "Unknown model '$MODEL'." >&2
   usage
   exit 2

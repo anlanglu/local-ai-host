@@ -882,11 +882,40 @@ assignment (the live `~/.local_ai/model-classes.json` is not in git).
 
 ### What a host says about itself
 
-`GET /router/info` answers anyone, without a key: `{"app": "local-ai-host", "api": 1}`, plus a name and a chat page
+`GET /router/info` answers anyone, without a key: `{"app": "local-ai-host", "api": 1, "keys": "invite"}` (how people get a
+key here: `"open"` when strangers may ask, see "Key management"), plus a name and a chat page
 when `~/.local_ai/host.json` has them (`{"name": "Our Host", "web": "https://our.site/chat.html"}`; `setup/new-host.sh --name
 --web` writes it). The iPhone app works with any host: it asks this when someone types an address, shows the name, and puts
 the chat page in friend links (without one, this host's own copy at `/status/chat.html`). People can also type the name of a
 website that has `/local-ai-host.json` with `{"host": "https://<this host>"}` at its top level.
+
+`local_ai_site.py` reads that file for every service. The website in `"web"` is also the only one whose pages may call this
+host from a browser (CORS; a change counts after a restart), and `~/.local_ai/public-url` is the host's own address in links.
+Every host serves its own copy of the chat page at `/status/chat.html`: on a host other than the one in `setup/HOST_URL`,
+`serve_site.py` puts that host's address, name and a plain icon in it and leaves out the pages about the first host.
+
+### Which models a host has
+
+`local_ai_models.py`: the `model-config/*.conf` of this repo that aren't `OPTIONAL=yes`, and the host's own in
+`~/.local_ai/model-config/`. `~/.local_ai/models.json` changes that: `{"use": ["qwen9b"]}` means exactly these, `{"also":
+["qwen9b"]}` the usual ones and these. The two optional ones, Qwen3.5 9B and 4B (4-bit, standard, small), are what
+`setup/new-host.sh` gives a Mac that the big models don't fit.
+
+### Showing the host to someone who should see nothing else
+
+Apple's reviewers, for the app: they need a key that works while they look, and a standard model. The class `demo` is in no
+key's default access and everyone else's lists leave its models out.
+
+```bash
+echo '{"also": ["qwen9b"]}' > ~/.local_ai/models.json       # the small model, beside the usual ones
+./local-ai-router.sh queue-restart
+./local-ai-router.sh model set qwen9b demo
+./local-ai-router.sh key invite "App Review" --classes demo # one link per reviewer: open it once, put the key in the review notes
+./local-ai-router.sh key disable "App Review"               # between reviews
+```
+
+Two such keys show messages between friends. With Tools on they run agents in the sandbox like everyone; pictures, video, 3D and
+Studio aren't theirs (class `restricted`).
 
 ### Thinking effort
 
@@ -1052,9 +1081,30 @@ too small?), and `real/est` token ratio (is the estimator wasteful?).
 
 ### Key management
 
+**Every host has its own keys, and its owner decides about them (2027-01-01, owner: "I want to make sure the keys are
+specific to the user's servers, I don't want strangers requesting keys from me").** The owner is whoever holds a key
+marked `approver` (`key approver NAME on`; on a new host, the first invite, `key invite NAME --owner`). In the app and on the chat page
+they have Settings → Key → People with a Key: invite, see who has a key and when it was last used, turn one off, change what it may use,
+remove it, and read reports about friends' messages. On the host:
+
+```bash
+./local-ai-router.sh key invite "Sam Lee" [--classes unrestricted,testing]   # prints a link: good once, for 7 days
+./local-ai-router.sh key invites | key uninvite ki_…
+./local-ai-router.sh key list | disable NAME | enable NAME | classes NAME … | rm NAME
+```
+
+Whoever opens the link gets a key of that name, made on their own device; the host gets its SHA-256. Nobody else can ask: `POST
+/v1/key-requests` answers 403 `invite_only`, unless `~/.local_ai/host.json` has `"key_requests": "open"` (then "Keys made in the
+person's browser" below applies). Endpoints: `GET /v1/keys`, `POST /v1/keys/invites|change|remove`, `DELETE
+/v1/keys/invites/<id>|reports/<id>` (owner); `POST /v1/keys/look|join` (with an invite); `DELETE /v1/key` (one's own).
+
+**Removing or deleting a key takes its person's things along** (`local_ai_forget.py`): connected servers, skills, background replies and
+friends' messages at once; sealed results can't be opened any more and go within 48 hours. Their name in the logs is
+overwritten in place, so the usage numbers stay as "Deleted keys". The name can be given out again after 3 days. With the router
+stopped, `key rm` only revokes the key and keeps the name reserved.
+
 Keys are stored as SHA-256 hashes in `~/.local_ai/router-keys.json`. They are shown
-**once** at creation time — not re-readable later. To re-issue a key, use
-`key rm` then `key add --force`.
+**once** at creation time — not re-readable later.
 
 A key can also be switched off without deleting it: `key disable NAME` sets
 `"disabled": true` on its entry and the router then rejects its requests like
@@ -1075,8 +1125,8 @@ regardless of class. Only inference reaches an engine (`ENGINE_POST_PATHS`:
 404s everything else, for every key, because oMLX's admin API (`/admin`, `/api`,
 `/v1/models/<id>/load|unload`) needs no credentials on loopback.
 
-**Keys made in the person's browser (2026-12-11; `local_ai_keys.py`).** Friends no longer
-need a key made here: on the chat page they press *Request one*, their browser makes the key,
+**Keys made in the person's browser (2026-12-11; `local_ai_keys.py`; asking only with `"key_requests": "open"` since
+2027-01-01).** On the chat page people press *Request one*, their browser makes the key,
 and the host receives only its SHA-256, a name and a note. An approver approves or declines it
 in the chat page (Settings → Key), after comparing the check code on both screens, and never
 sees the key. A signed-in key can also replace itself with one made in the browser. Commands:
@@ -1110,7 +1160,7 @@ Details that matter:
 - Names are compared without case, spaces or punctuation (`Sam.` is `sam`), and names with
   invisible characters or no letter or digit are refused. Old names that the usage page counts
   as someone else's (`merged_names()` in `local_ai_keys.py`, which `generate_dashboard.py` reads)
-  are never given to a new key, nor are removed keys' names; `key add` checks the same.
+  are never given to a new key, nor is a name an invite is open for; `key add` checks the same.
 - Sending the same request again (same name and key, its answer lost) gets the same answer, so
   a page can resend safely. The limit of 3 requests a day per address counts only requests
   saved, and holds when requests arrive together.
@@ -1142,6 +1192,10 @@ key write to each other from the chat page and the iPhone app, locked end to end
   `GET /v1/friends/messages?after=<seq>&rev=<rev>&wait=25` and are answered at once when there is something. `epoch` names the
   file: when it changes (a new host), devices start over from 0.
 - The sender makes a message's id, so sending again after a lost answer never doubles it.
+- **Blocking** (`POST|DELETE /v1/friends/<id>/block`) ends a friendship and refuses every link between the two until it is lifted; the other
+  person sees what any ended friendship looks like. **Reporting** (`POST /v1/friends/<id>/report`) gives the host's owner a reason and the
+  messages the reporter ticked, as plain text from their own device (`GET /v1/keys` → `reports`, 90 days). The app also covers
+  messages with slurs or threats, and a new friend's pictures, on the device.
 - Tests: `local-ai-router.sh selftest` ("messages between friends"); browsers, a real home base and a real router together:
   `testkit/friends/run.sh` (with a host that cheats: swapped keys in links and bonds, one in the middle, turned messages).
 

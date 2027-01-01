@@ -13,7 +13,13 @@
 # and stats.json are gitignored and untouched by the reset). If you
 # hand-edit files directly on the server, this wipes those edits within one
 # interval — edit GitHub and let this script sync instead.
+#
+# A host set up by setup/newhost.py has ~/.local_ai/no-auto-update: it takes new versions only when its owner runs
+# `setup/new-host.sh update`, so here only the statistics are made.
 set -e
+if [ -e "$HOME/.local_ai/no-auto-update" ]; then
+  exec python3 "$HOME/repos/local-ai-host/generate_dashboard.py"
+fi
 # local-ai-client is served as /local-ai-install/ (the installers people download from the
 # host); it was missing from this list and sat on an old commit.
 for r in "$HOME/repos/timeshare-website" "$HOME/repos/local-ai-host" "$HOME/repos/local-ai-client"; do

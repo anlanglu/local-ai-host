@@ -109,7 +109,10 @@ try:  # background chat jobs (local_ai_chatjobs.py); the router runs without the
     import local_ai_chatjobs
 except Exception:  # noqa: BLE001
     local_ai_chatjobs = None
-import local_ai_keys  # key requests and key replacement (keys made in the person's browser)
+import local_ai_keys  # who may use this host: invites, the list of keys, requests, replacement, deletion
+import local_ai_forget  # what goes with a deleted key
+import local_ai_models  # which model-config/*.conf count here
+import local_ai_site  # the host's name, page and address (~/.local_ai/host.json)
 import local_ai_friends  # messages between people with a key (locked by their devices; this host can't open them)
 # One launcher for every model; per-model settings live in model-config/.
 LAUNCHER = SCRIPTS / "local-ai-serve.sh"
@@ -127,9 +130,10 @@ ADMIN_KEY_FILE = HOME / ".local_ai" / "router.key"
 # them since 2026-12-26, when the last unrestricted chat models were retired
 # (every person's key had them all by then; without restricted, a fresh key
 # could not chat at all). `key add NAME --classes ...` gives fewer. The admin
-# key and --no-auth bypass class gating entirely.
+# key and --no-auth bypass class gating entirely. "demo" is for showing the host to
+# someone who should see nothing else (Apple's reviewers): never part of the default.
 MODEL_CLASSES_FILE = HOME / ".local_ai" / "model-classes.json"
-MODEL_CLASSES = ("unrestricted", "testing", "restricted", "deprecated")
+MODEL_CLASSES = ("unrestricted", "testing", "restricted", "demo", "deprecated")
 # Classes only the admin key may use: never grantable to a named key, and
 # ignored if one shows up in a key's grant (e.g. a hand-edited keys file).
 ADMIN_ONLY_CLASSES = ("deprecated",)
@@ -138,10 +142,9 @@ DEFAULT_KEY_CLASSES = ("unrestricted", "testing", "restricted")
 KEY_PREFIX = "mtr_"
 # Browsers: the website's chat page (timeshare-website chat.html, luckysourdough.com) calls
 # the router directly with the visitor's key. Only these origins get CORS headers; keys are
-# bearer tokens, never cookies, so nothing is sent on a visitor's behalf by another site.
-CORS_ORIGINS = tuple(o.strip().rstrip("/") for o in os.environ.get(
-    "LOCAL_AI_CORS_ORIGINS", "https://luckysourdough.com,https://www.luckysourdough.com").split(",")
-    if o.strip())
+# bearer tokens, never cookies, so nothing is sent on a visitor's behalf by another site. Which
+# site that is: local_ai_site (host.json "web"; the host's own copy of the page needs none).
+CORS_ORIGINS = local_ai_site.cors_origins()
 CORS_ALLOW_HEADERS = ("Authorization, Content-Type, x-local-ai-resume, x-local-ai-session-id, x-local-ai-client, "
                       # a chat page loaded before the rename (2026-12-22) sends the old names
                       "x-mtplx-resume, x-mtplx-session-id, x-mtplx-client")
@@ -268,12 +271,12 @@ def short_name(name: str) -> str:
 
 
 def load_specs(
-    config_dir: Path = MODEL_CONFIG_DIR,
+    config_dir: Path | None = None,
 ) -> tuple[Spec, ...]:
-    """Build the model catalogue from model-config/<key>.conf files."""
-    confs = sorted(config_dir.glob("*.conf"))
+    """Build the model catalogue from the <key>.conf files that count on this host (local_ai_models)."""
+    confs = sorted(config_dir.glob("*.conf")) if config_dir else local_ai_models.conf_files()
     if not confs:
-        raise SystemExit(f"no model configs in {config_dir}")
+        raise SystemExit(f"no model configs in {config_dir or MODEL_CONFIG_DIR} (or ~/.local_ai/models.json names none of them)")
     specs = []
     for conf in confs:
         c = read_conf(conf)
@@ -2324,20 +2327,18 @@ def models_payload(specs: list[Spec]) -> dict:
 # Public endpoint — no auth.  Returns every model keyed by its provider prefix
 # so the client installer can discover model IDs at install time. The names are the
 # confs' (DISPLAY_NAME, FULL_NAME).
-HOST_FILE = HOME / ".local_ai" / "host.json"
+HOST_FILE = local_ai_site.HOST_FILE
 
 
 def host_info() -> dict:
     """GET /router/info: what an app needs to know about an address before anyone signs in there: that it is
     a Local AI host, and, when its owner set them in ~/.local_ai/host.json, its name and its chat page.
+    "keys": how people get a key here, by "invite" from the owner or also by asking ("open").
     Public, so nothing else goes in here (setup/newhost.py --name, --web write the file)."""
-    out = {"app": "local-ai-host", "api": 1}
-    try:
-        conf = json.loads(HOST_FILE.read_text())
-    except (OSError, ValueError):
-        return out
-    if not isinstance(conf, dict):
-        return out
+    out = {"app": "local-ai-host", "api": 1, "keys": "invite"}
+    conf = local_ai_site.conf(HOST_FILE)
+    if conf.get("key_requests") == "open":
+        out["keys"] = "open"
     name, web = conf.get("name"), conf.get("web")
     if isinstance(name, str) and name.strip():
         out["name"] = " ".join(name.split())[:60]
@@ -2400,6 +2401,14 @@ def connections_rekey(old_key: str, new_key: str, commit=None) -> dict:
     if Handler.friends is None:
         return local_ai_connect.rekey(old_key, new_key, skills)
     return local_ai_connect.rekey(old_key, new_key, lambda: Handler.friends.rekey(old_key, new_key, skills))
+
+
+def forget_person(name: str, meta: dict) -> dict:
+    """A key was deleted (local_ai_keys): the rest of what the host has about its person (local_ai_forget)."""
+    import local_ai_connect
+    import local_ai_skills
+    return local_ai_forget.person(name, meta, stores=(local_ai_connect.STORE, local_ai_skills.STORE), friends=Handler.friends,
+                                  jobs=Handler.chat_jobs, logs=LOG_DIR)
 
 
 def friends_service(folder: Path, store):
@@ -2670,6 +2679,8 @@ class Handler(BaseHTTPRequestHandler):
             )
             return False
         self.client_key = name
+        if self.keys is not None and name != "admin":
+            self.keys.saw(name)
         return True
 
     # -- helpers ----------------------------------------------------------
@@ -2830,9 +2841,8 @@ class Handler(BaseHTTPRequestHandler):
         return obj
 
     def _keys_route(self, method: str, path: str) -> bool:
-        """/v1/key, /v1/key-requests[...] and /v1/keys/replace. True when answered."""
-        if not (path in ("/v1/key", "/v1/keys/replace") or path == "/v1/key-requests"
-                or path.startswith("/v1/key-requests/")):
+        """/v1/key, /v1/keys[...] and /v1/key-requests[...]. True when answered."""
+        if path not in ("/v1/key", "/v1/keys", "/v1/key-requests") and not path.startswith(("/v1/keys/", "/v1/key-requests/")):
             return False
         keys = self.keys
         if keys is None:
@@ -2855,6 +2865,17 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     keys.withdraw(parts[2], self._bearer())
                     self._json(200, {"withdrawn": True})
+                return True
+            if path in ("/v1/keys/look", "/v1/keys/join") and method == "POST":     # with an invite
+                b = self._small_body()
+                if b is None:
+                    return True
+                if path == "/v1/keys/look":
+                    self._json(200, keys.invite_look(b.get("invite"), self._client_addr()))
+                else:
+                    res = keys.join(b.get("invite"), b.get("hash"), self._client_addr())
+                    log.info("an invite became the key %r", res["name"])
+                    self._json(201, res)
                 return True
             # with one
             if not self._authorize():
@@ -2884,8 +2905,39 @@ class Handler(BaseHTTPRequestHandler):
                          ", %d damaged ones left" % len(res["not_moved"]) if res["not_moved"] else "")
                 self._json(200, res)
                 return True
-            if not keys.is_approver(name):
-                self._error(403, "only an approver can see key requests", "forbidden")
+            if path == "/v1/key" and method == "DELETE":
+                res = keys.delete_own(name, self._bearer())
+                log.info("a key was deleted by its holder%s", " (left over: %s)" % ", ".join(res["failed"]) if res["failed"] else "")
+                self._json(200, res)
+                return True
+            if not (keys.is_approver(name) or name == "no-auth"):
+                self._error(403, "only this host's owner can do that", "forbidden")
+                return True
+            if path == "/v1/keys" and method == "GET":
+                self._json(200, dict(keys.overview(name), reports=self.friends.reports() if self.friends is not None else []))
+                return True
+            if len(parts) == 4 and parts[1:3] == ["keys", "reports"] and method == "DELETE" and self.friends is not None:
+                self.friends.report_done(parts[3])
+                self._json(200, {"deleted": True})
+                return True
+            if path in ("/v1/keys/invites", "/v1/keys/change", "/v1/keys/remove") and method == "POST":
+                b = self._small_body()
+                if b is None:
+                    return True
+                if path == "/v1/keys/invites":
+                    res = keys.invite(b.get("name"), b.get("classes"), name)
+                    log.info("%s invited %r", name, res["name"])
+                elif path == "/v1/keys/change":
+                    res = keys.change(b.get("name"), name, b.get("disabled"), b.get("classes"))
+                    log.info("%s changed the key %r: %s, %s", name, res["name"], "off" if res["disabled"] else "on", ",".join(res["classes"]))
+                else:
+                    res = keys.remove(b.get("name"), name)
+                    log.info("%s removed a key%s", name, " (left over: %s)" % ", ".join(res["failed"]) if res["failed"] else "")
+                self._json(200, res)
+                return True
+            if len(parts) == 4 and parts[1] == "keys" and parts[2] == "invites" and method == "DELETE":
+                keys.invite_cancel(urllib.parse.unquote(parts[3]))
+                self._json(200, {"cancelled": True})
                 return True
             if path == "/v1/key-requests" and method == "GET":
                 self._json(200, {"requests": keys.listing(), "classes": list(local_ai_keys.GRANTABLE),
@@ -2903,7 +2955,7 @@ class Handler(BaseHTTPRequestHandler):
                 return True
             self._error(404, "unknown path", "not_found")
             return True
-        except local_ai_keys.KeysError as e:
+        except (local_ai_keys.KeysError, local_ai_friends.FriendsError) as e:
             self._error(e.status, e.message, e.kind)
             return True
         except Exception as e:              # always an answer, never a dropped connection
@@ -3892,6 +3944,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     admin = ensure_admin_key()
     Handler.key_store = KeyStore(admin)
     Handler.keys = local_ai_keys.Keys(KEYS_FILE, rekey=connections_rekey)
+    Handler.keys.forget = forget_person
     Handler.friends = friends_service(KEYS_FILE.parent, Handler.key_store)
     Handler.require_auth = not args.no_auth
     Handler.max_body = int(args.max_body_mb * 1024 * 1024)
@@ -5121,8 +5174,31 @@ def _selftest(_args: argparse.Namespace) -> int:
         assert [EFFORT_RANK[e] for e in _p["efforts"]] == sorted(EFFORT_RANK[e] for e in _p["efforts"]), _s.key
     if local_ai_chatjobs is not None:
         local_ai_chatjobs.selftest()
+    # which model settings count here
+    import tempfile as _tf3
+    with _tf3.TemporaryDirectory() as td:
+        d = Path(td)
+        (d / "repo").mkdir(), (d / "own").mkdir()
+        for n, t in (("repo/big", "PORT=1"), ("repo/small", "PORT=2\nOPTIONAL=yes"), ("repo/mid", "PORT=3"), ("own/mid", "PORT=4"), ("own/mine", "PORT=5\nOPTIONAL=yes")):
+            (d / (n + ".conf")).write_text(t + "\n")
+
+        def _names(choice=None):
+            (d / "models.json").write_text(json.dumps(choice)) if choice is not None else (d / "models.json").unlink(missing_ok=True)
+            return [(p.stem, p.parent.name) for p in local_ai_models.conf_files(d / "repo", d / "own", d / "models.json")]
+        usual = [("big", "repo"), ("mid", "own"), ("mine", "own")]
+        assert _names() == usual and _names([]) == usual and _names({"also": ["small", "nope"]}) == usual + [("small", "repo")]
+        assert _names({"use": ["small"]}) == [("small", "repo")] and _names({"use": "small"}) == usual and _names({"use": []}) == []
     # CORS: the website's origin passes the preflight and gets its header back; others don't
     import http.client as _hc
+    import tempfile as _tf2
+    global CORS_ORIGINS
+    with _tf2.TemporaryDirectory() as td:
+        for _web, _want in (("https://www.example.org/chat.html", ("https://example.org", "https://www.example.org")),
+                            ("https://example.org:8443/c", ("https://example.org:8443", "https://www.example.org:8443")),
+                            ("http://example.org/", ()), (5, ()), (None, ())):
+            (Path(td) / "host.json").write_text(json.dumps({"web": _web}))
+            assert os.environ.get("LOCAL_AI_CORS_ORIGINS") is not None or local_ai_site.cors_origins(Path(td) / "host.json") == _want, _web
+    CORS_ORIGINS = ("https://example.org", "https://www.example.org")
     _H = type("CorsTestHandler", (Handler,), {"require_auth": False})
     _srv = RouterHTTPServer(("127.0.0.1", 0), _H)
     threading.Thread(target=_srv.serve_forever, daemon=True).start()
@@ -5153,13 +5229,13 @@ def _selftest(_args: argparse.Namespace) -> int:
     _was, _tmp = HOST_FILE, Path(tempfile.mkdtemp())
     try:
         HOST_FILE = _tmp / "host.json"
-        assert host_info() == {"app": "local-ai-host", "api": 1}, "no file: still known as a host"
+        assert host_info() == {"app": "local-ai-host", "api": 1, "keys": "invite"}, "no file: still known as a host"
         HOST_FILE.write_text(json.dumps({"name": "  Our\n Host ", "web": "https://example.org/chat.html", "secret": "x"}))
-        assert host_info() == {"app": "local-ai-host", "api": 1, "name": "Our Host", "web": "https://example.org/chat.html"}
+        assert host_info() == {"app": "local-ai-host", "api": 1, "keys": "invite", "name": "Our Host", "web": "https://example.org/chat.html"}
         HOST_FILE.write_text(json.dumps({"name": 5, "web": "javascript:alert(1)"}))
-        assert host_info() == {"app": "local-ai-host", "api": 1}
+        assert host_info() == {"app": "local-ai-host", "api": 1, "keys": "invite"}
         HOST_FILE.write_text("[")
-        assert host_info() == {"app": "local-ai-host", "api": 1}
+        assert host_info() == {"app": "local-ai-host", "api": 1, "keys": "invite"}
     finally:
         HOST_FILE = _was
         shutil.rmtree(_tmp, ignore_errors=True)
@@ -5444,6 +5520,30 @@ def _friends_selftest() -> int:
         ok(accept(BEN, "Ben", waiting)[0] == 404, "links made before starting over are gone")
         ok(http("DELETE", "/" + ann, BEN)[0] == 200 and http("DELETE", "/" + ben, ANN2)[0] == 200
            and http("DELETE", "/" + ben, ANN2)[0] == 404 and http("GET", "", BEN)[1]["friends"] == [], "both can remove it")
+        # unwanted: blocked, reported
+        ok(accept(BEN, "Ben", link(ANN2, "Ann")[0])[0] == 200 and http("POST", f"/{ann}/messages", BEN, msg("msg-0020", "Ben", "Ann", b"rude"))[0] == 201, "connected once more")
+        ok(http("POST", f"/{ben}/report", ANN2, {"reason": "because"})[0] == 400 and http("POST", "/f_" + "0" * 16 + "/report", ANN2, {"reason": "spam"})[0] == 404
+           and http("POST", f"/{ben}/report", ANN2, {"reason": "harassment", "note": "He won't\x07 stop.", "messages": [
+               {"at": 5, "from": "them", "text": "rude", "files": 1}, {"text": 7}, "x"]})[0] == 201, "a friend can be reported")
+        rep = svc.reports()
+        ok(len(rep) == 1 and (rep[0]["by"], rep[0]["about"], rep[0]["reason"], rep[0]["note"]) == ("Ann", "Benjamin", "harassment", "He won't stop.")
+           and rep[0]["messages"] == [{"at": 5, "from": "them", "text": "rude", "files": 1}], "the host's owner gets it, with what was shown only: %s" % rep)
+        ok("reports" not in http("GET", "", BEN)[1] and "report" not in json.dumps(http("GET", "", BEN)[1]), "the other one isn't told")
+        ok(http("POST", f"/{ben}/block", ANN2)[0] == 200 and [x["id"] for x in http("GET", "", ANN2)[1]["blocked"]] == [ben]
+           and ben not in [x["id"] for x in http("GET", "", ANN2)[1]["friends"]] and http("POST", f"/{ann}/messages", BEN, msg("msg-0021", "Ben", "Ann"))[0] == 404
+           and http("GET", "", BEN)[1]["blocked"] == [], "blocked: it is over, and looks like any other end")
+        ok(accept(BEN, "Ben", link(ANN2, "Ann")[0])[0] == 404 and accept(ANN2, "Ann", link(BEN, "Ben")[0])[0] == 409, "no link connects them while it holds")
+        ok(http("DELETE", f"/{ben}/block", ANN2)[0] == 200 and http("DELETE", f"/{ben}/block", ANN2)[0] == 404
+           and accept(BEN, "Ben", link(ANN2, "Ann")[0])[0] == 200, "until it is lifted")
+        svc.report_done(rep[0]["id"])
+        ok(svc.reports() == [], "a report dealt with is deleted")
+        # a key deleted for good
+        http("POST", f"/{ann}/messages", BEN, msg("msg-0022", "Ben", "Ann", b"last words"))
+        http("POST", f"/{ben}/report", ANN2, {"reason": "other"})
+        ok(svc.forget([hash_key(ANN2)]) == 1 and svc.forget([hash_key(ANN2)]) == 0, "forgetting someone")
+        left = [svc.db.execute("SELECT count(*) FROM %s WHERE pid = ?" % t, (ann,)).fetchone()[0] for t in ("friends", "msgs", "files", "links", "blocks", "reports")]
+        ok(left == [0] * 6 and svc.pub_of(ann) is None and http("GET", "", BEN)[1]["friends"][0]["gone"]
+           and any(g["box"] == box(b"last words") for g in news(BEN) if not g.get("gone")), "what was theirs goes; the friend keeps their own copy: %s" % left)
         ok((os.stat(tmp / "friends.db").st_mode & 0o777) == 0o600, "the file is the host's own")
         db = sqlite3.connect(str(tmp / "friends.db"))
         ok(db.execute("PRAGMA integrity_check").fetchone()[0] == "ok", "the database is sound")
@@ -5462,7 +5562,7 @@ def _friends_selftest() -> int:
 def _keys_selftest() -> int:
     """Key requests and key replacement over HTTP: a temp router-keys.json, the real Handler and
     KeyStore, local_ai_keys, and (with cryptography) a real sealed connection moved to a new key."""
-    global KEYS_FILE
+    global KEYS_FILE, HOST_FILE
     import http.client as _hc
     import tempfile
     import local_ai_connect
@@ -5471,6 +5571,7 @@ def _keys_selftest() -> int:
     skills_store, local_ai_skills.STORE = local_ai_skills.STORE, tmp / "skills"
     saved = KEYS_FILE, local_ai_connect.STORE, local_ai_connect.KEYS_FILE, local_ai_keys.MAX_PENDING
     KEYS_FILE = tmp / "router-keys.json"
+    host_file, HOST_FILE = HOST_FILE, tmp / "host.json"
     local_ai_connect.STORE, local_ai_connect.KEYS_FILE = tmp / "connections", KEYS_FILE
     OWNER, FRIEND, ADMIN = new_key(), new_key(), new_key()
     save_keys({"Owner": {"hash": hash_key(OWNER), "classes": list(local_ai_keys.GRANTABLE), "approver": True},
@@ -5516,6 +5617,11 @@ def _keys_selftest() -> int:
         # asking for a key: only the hash leaves the browser
         GINA = new_key()
         gh = hash_key(GINA)
+        st, r = http("POST", "/v1/key-requests", body={"name": "Gina", "hash": gh})
+        ok(st == 403 and r["error"]["type"] == "invite_only" and http("GET", "/router/info")[1]["keys"] == "invite",
+           "strangers can't ask for a key: %s" % r)
+        (tmp / "host.json").write_text(json.dumps({"name": "A Host", "key_requests": "open"}))
+        ok(http("GET", "/router/info")[1] == {"app": "local-ai-host", "api": 1, "keys": "open", "name": "A Host"}, "unless the owner lets them")
         ok(http("POST", "/v1/key-requests", body={"name": "Gina", "hash": "abc"})[0] == 400, "a bad hash is refused")
         ok(http("POST", "/v1/key-requests", body={"name": "<b>x</b>", "hash": gh})[0] == 400, "a bad name is refused")
         ok(http("POST", "/v1/key-requests", body={"name": "friend", "hash": gh})[0] == 409, "a name in use is refused")
@@ -5549,7 +5655,7 @@ def _keys_selftest() -> int:
         st, r = http("GET", "/v1/key-requests", OWNER)
         row = next((x for x in r.get("requests", []) if x["id"] == rid), {})
         ok(st == 200 and row.get("check") == local_ai_keys.check_code(gh) and row.get("note") == "a friend's sister"
-           and "hash" not in row and r["default"] == list(local_ai_keys.GRANTABLE),
+           and "hash" not in row and r["default"] == list(DEFAULT_KEY_CLASSES),
            "an approver sees the request with its check code, never the hash")
         st, me = http("GET", "/v1/key", OWNER)
         ok(st == 200 and me["name"] == "Owner" and me["approver"], "the page learns it is an approver")
@@ -5655,6 +5761,99 @@ def _keys_selftest() -> int:
             reqs[-1]["created"] -= 8 * 86400
             kr.save_requests(reqs)
             ok(len(kr.load_requests()) == len(reqs) - 1, "an undecided request is dropped after 7 days")
+        # an invite: made for a name, good once
+        ok(http("POST", "/v1/keys/invites", FRIEND, {"name": "Ivy"})[0] == 403 and http("GET", "/v1/keys", FRIEND)[0] == 403
+           and http("GET", "/v1/keys")[0] == 401, "only the host's owner invites and sees the keys")
+        st, r = http("POST", "/v1/keys/invites", OWNER, {"name": "Ivy", "classes": ["unrestricted"]})
+        code, IVY = r.get("code", ""), new_key()
+        ok(st == 200 and local_ai_keys.INVITE_RE.match(code) and r["classes"] == ["unrestricted"]
+           and code not in kr.invites_file.read_text(), "the owner invites someone, and the host keeps only the code's hash: %s" % r)
+        ok(http("POST", "/v1/keys/invites", OWNER, {"name": "ivy."})[0] == 409
+           and http("POST", "/v1/key-requests", body={"name": "Ivy", "hash": gh}, client="203.0.113.44")[0] == 409
+           and http("POST", "/v1/keys/invites", OWNER, {"name": "friend"})[0] == 409
+           and http("POST", "/v1/keys/invites", OWNER, {"name": "~x1"})[0] == 400, "its name is spoken for")
+        st, r = http("POST", "/v1/keys/look", body={"invite": code})
+        ok(st == 200 and r["name"] == "Ivy" and "by" not in r and "code" not in r, "whoever has it sees what it is for")
+        ok(http("POST", "/v1/keys/join", body={"invite": code, "hash": "abc"})[0] == 400
+           and http("POST", "/v1/keys/join", body={"invite": "mti_" + "x" * 32, "hash": hash_key(IVY)}, client="203.0.113.45")[0] == 404,
+           "a made-up invite is refused")
+        st, r = http("POST", "/v1/keys/join", body={"invite": code, "hash": hash_key(IVY)})
+        ok(st == 201 and r == {"name": "Ivy", "classes": ["unrestricted"]} and http("GET", "/v1/key", IVY)[1]["name"] == "Ivy"
+           and not http("GET", "/v1/key", IVY)[1]["approver"], "used, its key works at once")
+        ok(http("POST", "/v1/keys/join", body={"invite": code, "hash": hash_key(IVY)})[0] == 201, "sent again (its answer lost): the same answer")
+        ok(http("POST", "/v1/keys/join", body={"invite": code, "hash": hash_key(new_key())})[0] == 404
+           and http("POST", "/v1/keys/look", body={"invite": code})[0] == 404, "and it works for nobody else")
+        iid = http("POST", "/v1/keys/invites", OWNER, {"name": "Jo"})[1]
+        ok(iid["classes"] == list(DEFAULT_KEY_CLASSES) and "demo" not in iid["classes"]
+           and http("DELETE", "/v1/keys/invites/" + iid["id"], FRIEND)[0] == 403 and http("DELETE", "/v1/keys/invites/" + iid["id"], OWNER)[0] == 200
+           and http("POST", "/v1/keys/join", body={"invite": iid["code"], "hash": hash_key(new_key())}, client="203.0.113.45")[0] == 404,
+           "a cancelled invite is over")
+        late = http("POST", "/v1/keys/invites", OWNER, {"name": "Late One"})[1]["code"]
+        with kr.locked():
+            inv = kr.load_invites()
+            inv[-1]["expires"] = time.time() - 1
+            kr._write(kr.invites_file, {"invites": inv})
+        ok(http("POST", "/v1/keys/join", body={"invite": late, "hash": hash_key(new_key())}, client="203.0.113.45")[0] == 404, "so is an old one")
+        sts = [http("POST", "/v1/keys/look", body={"invite": "mti_" + "y" * 32}, client="203.0.113.46")[0] for _ in range(local_ai_keys.WRONG_MAX + 1)]
+        ok(sts[0] == 404 and sts[-1] == 429, "guessing stops")
+        # the host's first owner, invited from the host itself
+        boss, BOSS = kr.invite("Boss", owner=True)["code"], new_key()
+        ok(http("POST", "/v1/keys/join", body={"invite": boss, "hash": hash_key(BOSS)})[0] == 201 and http("GET", "/v1/key", BOSS)[1]["approver"]
+           and http("POST", "/v1/keys/invites", OWNER, {"name": "Sly", "owner": True})[0] == 200
+           and not any(v.get("owner") for v in kr.load_invites() if v["name"] == "Sly"), "an owner is made only on the host itself")
+        ok(http("POST", "/v1/keys/remove", OWNER, {"name": "Boss"})[0] == 403 and http("DELETE", "/v1/key", BOSS)[0] == 200, "one owner can't remove another, who can go by themselves")
+        http("DELETE", "/v1/keys/invites/" + next(v["id"] for v in kr.load_invites() if v["name"] == "Sly"), OWNER)
+        # the list
+        st, r = http("GET", "/v1/keys", OWNER)
+        row = {x["name"]: x for x in r["keys"]}
+        ok(st == 200 and row["Owner"]["you"] and row["Owner"]["owner"] and not row["Ivy"]["owner"]
+           and row["Ivy"]["used"] == time.strftime("%Y-%m-%d") and row["Ivy"]["classes"] == ["unrestricted"] and r["invites"] == []
+           and r["reports"] == [] and r["requests"] is True and not any(hash_key(k) in json.dumps(r) for k in (OWNER, IVY)),
+           "the owner sees every key, when it was last used, and no hash: %s" % r)
+        ok(http("POST", "/v1/keys/change", FRIEND, {"name": "Ivy", "disabled": True})[0] == 403
+           and http("POST", "/v1/keys/change", OWNER, {"name": "Ivy", "disabled": "yes"})[0] == 400
+           and http("POST", "/v1/keys/change", OWNER, {"name": "Nobody", "disabled": True})[0] == 404
+           and http("POST", "/v1/keys/change", OWNER, {"name": "Owner", "disabled": True})[0] == 403
+           and http("POST", "/v1/keys/remove", OWNER, {"name": "Owner"})[0] == 403, "only the owner changes keys, and not their own")
+        ok(http("POST", "/v1/keys/change", OWNER, {"name": "Ivy", "disabled": True})[1]["disabled"] and http("GET", "/v1/key", IVY)[0] == 401
+           and not http("POST", "/v1/keys/change", OWNER, {"name": "Ivy", "disabled": False})[1]["disabled"] and http("GET", "/v1/key", IVY)[0] == 200,
+           "a key turned off and on again")
+        ok(http("POST", "/v1/keys/change", OWNER, {"name": "Ivy", "classes": ["demo"]})[1]["classes"] == ["demo"]
+           and http("GET", "/v1/key", IVY)[1]["classes"] == ["demo"] and http("GET", "/v1/models", IVY)[1]["data"] == []
+           and http("POST", "/v1/keys/change", OWNER, {"name": "Ivy", "classes": []})[0] == 400, "its access changed")
+        # gone for good, by the owner or by its holder
+        logs = tmp / "logs"
+        logs.mkdir()
+        lines = [{"key": "Ivy", "seq": 1, "status": "done"}, {"key": "Ivy Lee", "seq": 2, "status": "done"}, {"owner": "Ivy", "tool": "Ivy"}]
+        (logs / "usage.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+        (logs / "launchd-video.log").write_text("job 1 queued (key=Ivy)\nIvyLeague Ivy_x\n")
+        sealed = []
+        for store in (local_ai_connect.STORE, local_ai_skills.STORE):
+            store.mkdir(exist_ok=True)
+            for who in (IVY, OWNER):
+                sealed.append(store / (hash_key(who) + ".a-thing.sealed"))
+                sealed[-1].write_bytes(b"x")
+        kr.forget = lambda name, meta: local_ai_forget.person(name, meta, stores=(local_ai_connect.STORE, local_ai_skills.STORE), logs=logs, wait=True)
+        st, r = http("DELETE", "/v1/key", IVY)
+        ok(st == 200 and r == {"deleted": True, "failed": []} and http("GET", "/v1/key", IVY)[0] == 401 and "Ivy" not in load_keys(), "a person deletes their own key: %s" % r)
+        ok([p.exists() for p in sealed] == [False, True, False, True], "its connected servers and skills go, nobody else's")
+        [p.unlink() for p in sealed if p.exists()]
+        got = [json.loads(x) for x in (logs / "usage.jsonl").read_text().splitlines()]
+        ok(got[0]["key"].startswith("~") and len(got[0]["key"]) == 3 and got[0]["seq"] == 1 and got[1]["key"] == "Ivy Lee"
+           and got[2]["owner"].startswith("~") and got[2]["tool"] == "Ivy", "the numbers stay without the name: %s" % got)
+        ok((logs / "launchd-video.log").read_text().startswith("job 1 queued (key=~") and "IvyLeague Ivy_x" in (logs / "launchd-video.log").read_text(),
+           "in the services' logs too, whole words only")
+        left = "".join(p.read_text() for p in tmp.glob("*.json"))
+        ok('"Ivy"' not in left and hash_key(IVY) not in left, "and the name is nowhere else")
+        ok(http("POST", "/v1/keys/invites", OWNER, {"name": "Ivy"})[0] == 409, "the name isn't given to someone else right away")
+        with kr.locked():
+            kr._write(kr.retired_file, {"names": [], "gone": {k: v - 4 * 86400 for k, v in kr._gone().items()}})
+        r = http("POST", "/v1/keys/invites", OWNER, {"name": "Ivy"})
+        ok(r[0] == 200 and http("DELETE", "/v1/keys/invites/" + r[1]["id"], OWNER)[0] == 200, "after three days it can be")
+        ok(http("DELETE", "/v1/key", OWNER)[0] == 409 and http("DELETE", "/v1/key", ADMIN)[0] == 403, "the only owner's key stays, and the admin key")
+        ok(http("POST", "/v1/keys/remove", OWNER, {"name": "Gina"})[1]["deleted"] and http("GET", "/v1/key", GINA)[0] == 401
+           and not any(x.get("final") == "Gina" for x in kr.listing()), "the owner removes someone's key")
+        kr.forget = None
         # replacing a key, with its connection moved to the new key
         vault_ok = bool(getattr(local_ai_connect.vault, "AVAILABLE", False))
         svc = local_ai_connect.ConnectService("http://localhost/tasks")
@@ -5725,6 +5924,7 @@ def _keys_selftest() -> int:
     finally:
         srv.shutdown()
         KEYS_FILE, local_ai_connect.STORE, local_ai_connect.KEYS_FILE, local_ai_keys.MAX_PENDING = saved
+        HOST_FILE = host_file
         local_ai_skills.STORE = skills_store
         import shutil
         shutil.rmtree(tmp, ignore_errors=True)
@@ -5780,8 +5980,32 @@ def cmd_usage(args: argparse.Namespace) -> int:
     return 0
 
 
+def invite_link(code: str) -> str:
+    """What the owner sends: the chat page, which makes the key in that browser or hands over to the app."""
+    web = host_info().get("web") or local_ai_site.public_url() + "/status/chat.html"
+    return web + "#invite=" + code
+
+
+def _router_remove(name: str) -> dict | None:
+    """The running router removes a key: it has the friends' messages and background replies open. None: it isn't running."""
+    try:
+        rq = urllib.request.Request(f"http://127.0.0.1:{DEFAULT_PORT}/v1/keys/remove", method="POST", data=json.dumps({"name": name}).encode(),
+                                    headers={"Authorization": "Bearer " + read_admin_key(), "Content-Type": "application/json"})
+        with urllib.request.urlopen(rq, timeout=60) as r:
+            return json.load(r)
+    except (OSError, ValueError):
+        return None
+
+
 def cmd_key(args: argparse.Namespace) -> int:
-    if args.action in ("requests", "approve", "decline", "approver"):
+    if args.action == "rm" and args.name and args.name in load_keys():
+        r = _router_remove(args.name)
+        if r is not None:
+            print(f"removed {args.name}: the key, connected servers, skills, replies and friends' messages are gone; the usage numbers stay without the name")
+            if r.get("failed"):
+                print("could not be removed: " + ", ".join(r["failed"]), file=sys.stderr)
+            return 0
+    if args.action in ("requests", "approve", "decline", "approver", "invite", "invites", "uninvite"):
         try:
             return _cmd_requests(args)              # these take the lock themselves
         except local_ai_keys.KeysError as e:
@@ -5797,8 +6021,27 @@ def cmd_key(args: argparse.Namespace) -> int:
 
 
 def _cmd_requests(args: argparse.Namespace) -> int:
-    """key requests / approve ID / decline ID / approver NAME on|off (keys made in browsers)."""
+    """key invite NAME / invites / uninvite ID; requests / approve ID / decline ID; approver NAME on|off."""
     kr = local_ai_keys.Keys(KEYS_FILE)
+    if args.action == "invites":
+        rows = kr.overview("admin")["invites"]
+        for v in rows:
+            print(f"{v['id']:16s} {v['name']:20s} {','.join(v['classes']):34s} until {time.strftime('%Y-%m-%d %H:%M', time.localtime(v['expires']))}")
+        if not rows:
+            print("no open invites (make one: key invite NAME)")
+        return 0
+    if args.action in ("invite", "uninvite") and not args.name:
+        print(f"key {args.action} needs {'a name' if args.action == 'invite' else 'the invite id (see: key invites)'}", file=sys.stderr)
+        return 2
+    if args.action == "uninvite":
+        kr.invite_cancel(args.name)
+        print("cancelled")
+        return 0
+    if args.action == "invite":
+        v = kr.invite(args.name, [c.strip() for c in args.classes.split(",") if c.strip()] if args.classes else None, owner=args.owner)
+        print(f"Send {v['name']} this link. It works once, until {time.strftime('%A %H:%M', time.localtime(v['expires']))}:\n\n  {invite_link(v['code'])}\n")
+        print("They open it in a browser or in the app. Their key is made there; nobody else ever sees it.")
+        return 0
     if args.action == "requests":
         rows = kr.listing()
         if not rows:
@@ -5865,7 +6108,8 @@ def _cmd_key(args: argparse.Namespace) -> int:
             return 1
         keys.pop(args.name)
         save_keys(keys)
-        # never handed to someone else later: chat jobs and usage are kept by name (audit J5)
+        # the router isn't running (_router_remove), so its replies and usage are still here under the name: it is
+        # never handed to someone else later (audit J5)
         local_ai_keys.Keys(KEYS_FILE).retire(args.name)
         print(f"revoked {args.name} (the name stays reserved)")
         return 0
@@ -6046,7 +6290,7 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("key", help="manage remote API keys")
     s.add_argument("action", choices=("add", "rm", "list", "show", "classes",
                                       "disable", "enable", "approver", "requests",
-                                      "approve", "decline"), nargs="?", default="list")
+                                      "approve", "decline", "invite", "invites", "uninvite"), nargs="?", default="list")
     s.add_argument("name", nargs="?", help="key name (for approve / decline: the request id)")
     s.add_argument("value", nargs="?", help="for approver: on or off")
     s.add_argument("--name", dest="new_name", default="", help="approve: the key's name, if not the asked one")
@@ -6056,6 +6300,7 @@ def main(argv: list[str] | None = None) -> int:
                         "(e.g. unrestricted,testing); default: all except "
                         "restricted")
     s.add_argument("--force", action="store_true")
+    s.add_argument("--owner", action="store_true", help="invite: this person runs the host (too): they invite people and manage keys")
     s.set_defaults(func=cmd_key)
 
     args = p.parse_args(argv)

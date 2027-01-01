@@ -1,4 +1,18 @@
-"""Keys made in the person's own browser: key requests and key replacement.
+"""Who may use this host: invites, the list of keys, key requests, key replacement, and a key deleted for good.
+
+Every host has its own keys, and its owner decides about them (since 2026-12: the app is for any host, and a
+stranger who finds an address must not be able to bother its owner). "The owner" is whoever holds a key marked
+"approver" in router-keys.json, or the admin key.
+
+* Invite. The owner makes one for a name (POST /v1/keys/invites) and sends the link it is in. Whoever opens it gets
+  a key with that name and access, at once: the key is made on their device and the host gets its hash only
+  (POST /v1/keys/join). An invite works once, for INVITE_DAYS; the host keeps its hash.
+* Manage. GET /v1/keys lists the keys (name, access, made, last used, off); POST /v1/keys/change turns one off or on or
+  changes its access, POST /v1/keys/remove deletes it and what the host has about its person (local_ai_forget).
+  An owner's own key and another owner's can't be changed that way: only on the host itself.
+* Delete. DELETE /v1/key: the person deletes their own, the same way.
+* Request. Without an invite: below. Refused (403 invite_only) unless the host's owner turned it on with
+  "key_requests": "open" in ~/.local_ai/host.json. GET /router/info says which it is ("keys").
 
 Until 2026-12-11 every key was made on the host (`local-ai-router.sh key add`) and handed on by
 whoever made it, so they had seen it. Now a key can be made where it will be used:
@@ -26,7 +40,7 @@ decided one is forgotten KEEP_DECIDED_DAYS later. Names are compared without cas
 punctuation ("Sam." is "sam"), so a request cannot borrow a lookalike of a key's name, and the
 names the usage page merges into someone else (MERGED_NAMES) are never handed out again. If
 router-keys.json cannot be read, nothing that would save it runs (it would be saved empty). Requests live in ~/.local_ai/key-requests.json
-(mode 0600: names, notes, hashes; never a key). Edits to router-keys.json and the requests take a
+(mode 0600: names, notes, hashes; never a key), invites in key-invites.json, the day each key was last used in key-seen.json. Edits to router-keys.json and the requests take a
 file lock (the router and `local-ai-router.sh key` both write).
 """
 
@@ -44,6 +58,8 @@ import time
 import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
+
+import local_ai_forget
 
 CHECK_PREFIX = "mtplx-check:"
 NAME_RE = re.compile(r"^[^\x00-\x1f\x7f<>\"\\/`]{1,40}$")
@@ -74,8 +90,13 @@ PER_CLIENT_DAY = 3
 PENDING_DAYS = 7
 KEEP_DECIDED_DAYS = 7
 KEEP_REPLACED = 5                       # old hashes kept per key (for the "replaced" answer)
-GRANTABLE = ("unrestricted", "testing", "restricted")
-DEFAULT_GRANT = list(GRANTABLE)         # what every key had when requests began
+GRANTABLE = ("unrestricted", "testing", "restricted", "demo")
+DEFAULT_GRANT = ["unrestricted", "testing", "restricted"]       # what every key had when requests began
+INVITE_RE = re.compile(r"^mti_[A-Za-z0-9_-]{32}$")
+INVITE_DAYS = 7
+INVITES_MAX = 30                        # open ones on the host
+GONE_DAYS = 3                           # a deleted key's name can be used again after this
+WRONG_MAX, WRONG_S = 20, 3600           # invites that don't exist, tried by one client
 
 
 class KeysError(Exception):
@@ -103,7 +124,8 @@ def name_ok(name: str) -> bool:
     """1-40 characters, at least one letter or digit, no markup characters and no invisible ones
     (direction marks and the like can make a name look like another)."""
     return bool(NAME_RE.match(name)) and bool(same_name(name)) and not any(
-        unicodedata.category(c) in ("Cc", "Cf", "Co", "Cs", "Cn", "Zl", "Zp") for c in name)
+        unicodedata.category(c) in ("Cc", "Cf", "Co", "Cs", "Cn", "Zl", "Zp") for c in name) \
+        and not name.startswith(local_ai_forget.GONE)
 
 
 def same_name(name: str) -> str:
@@ -127,7 +149,13 @@ class Keys:
         self.lock_file = self.keys_file.with_name("router-keys.lock")
         # names of removed keys: never given to a new key (chat jobs are kept by name, audit J5)
         self.retired_file = self.keys_file.with_name("retired-key-names.json")
+        self.invites_file = self.keys_file.with_name("key-invites.json")
+        self.seen_file = self.keys_file.with_name("key-seen.json")
+        self.host_file = self.keys_file.with_name("host.json")
         self.rekey = rekey
+        self.forget = None                  # forget(name, entry): the rest of what the host has (the router sets it)
+        self.seen: dict | None = None       # name -> the day it was last used
+        self.wrong: dict = {}               # client -> times it tried an invite that doesn't exist
         self.recent: dict = {}              # client -> times it sent a request (today)
         self.mem = threading.Lock()
 
@@ -196,10 +224,42 @@ class Keys:
         return [n for n in self._read(self.retired_file, "names", []) if isinstance(n, str)]
 
     def retire(self, name: str) -> None:
-        """Caller holds the lock (the CLI's `key rm`)."""
+        """Caller holds the lock. For good: a key removed without local_ai_forget (the router wasn't running), whose
+        background replies and usage are still here under its name."""
         names = self.load_retired()
         if name not in names:
-            self._write(self.retired_file, {"names": names + [name]})
+            self._write(self.retired_file, {"names": names + [name], "gone": self._gone()})
+
+    def _gone(self) -> dict:
+        """Names of deleted keys, as hashes, with when: not given out again while the media services may still
+        have results under them."""
+        t = time.time()
+        return {h: at for h, at in self._read(self.retired_file, "gone", {}).items()
+                if isinstance(at, (int, float)) and at > t - GONE_DAYS * 86400}
+
+    def saw(self, name: str) -> None:
+        """A key was used: its day is kept, written once a day per key."""
+        today = time.strftime("%Y-%m-%d")
+        if self.seen is not None and self.seen.get(name) == today:
+            return
+        with self.mem:
+            if self.seen is None:
+                self.seen = {k: v for k, v in self._read(self.seen_file, "seen", {}).items() if isinstance(v, str)}
+            if self.seen.get(name) == today:
+                return
+            self.seen[name] = today
+            try:
+                self._write(self.seen_file, {"seen": self.seen})
+            except OSError:
+                pass                        # a full disk must not refuse a request
+
+    def requests_open(self) -> bool:
+        """Whether people without an invite may ask for a key. Only when the host's owner says so."""
+        try:
+            conf = json.loads(self.host_file.read_text())
+        except (OSError, ValueError):
+            return False
+        return isinstance(conf, dict) and conf.get("key_requests") == "open"
 
     # -- who may do what -------------------------------------------------------------------
 
@@ -237,6 +297,10 @@ class Keys:
             if any(low == same_name(n) for n in list(RESERVED) + list(merged_names()) + list(keys)
                    + self.load_retired()):
                 return "that name is already used: pick another"
+            if local_ai_forget.name_hash(low) in self._gone():
+                return "a key with that name was deleted in the last %d days: pick another, or wait" % GONE_DAYS
+            if any(same_name(v["name"]) == low and v["id"] != skip for v in self.load_invites() if not v.get("used")):
+                return "there is an invite with that name already"
             if any(r["status"] == "pending" and r["id"] != skip and same_name(r["name"]) == low for r in reqs):
                 return "someone has already asked for a key with that name: pick another"
         if h:
@@ -250,6 +314,8 @@ class Keys:
     # -- requests ----------------------------------------------------------------------------
 
     def submit(self, name, note, h, client: str = "") -> dict:
+        if not self.requests_open():
+            raise KeysError(403, "this host gives keys by invitation: ask its owner for an invite", "invite_only")
         name, note, h = clean_name(name), clean_note(note), str(h or "").lower()
         if not name_ok(name):
             raise KeysError(400, NAME_RULE)
@@ -332,12 +398,7 @@ class Keys:
                 final = clean_name(name) or r["name"]
                 if not name_ok(final):
                     raise KeysError(400, NAME_RULE)
-                if classes is not None and not (isinstance(classes, list)
-                                                and all(isinstance(c, str) for c in classes)):
-                    raise KeysError(400, "classes is a list of model groups")
-                grant = DEFAULT_GRANT if classes is None else [c for c in GRANTABLE if c in classes]
-                if not grant:
-                    raise KeysError(400, "give the key access to at least one group of models")
+                grant = self._grant(classes)
                 keys = self.load_keys(strict=True)
                 why = self._taken(keys, reqs, final, r["hash"], skip=r["id"])
                 if why:
@@ -350,6 +411,183 @@ class Keys:
             r.update(status="approved" if approve else "declined", decided=round(time.time(), 3), by=by)
             self.save_requests(reqs)
         return {k: r.get(k) for k in ("id", "name", "status", "final", "classes", "by", "decided")}
+
+    @staticmethod
+    def _grant(classes) -> list:
+        if classes is not None and not (isinstance(classes, list) and all(isinstance(c, str) for c in classes)):
+            raise KeysError(400, "classes is a list of model groups")
+        grant = list(DEFAULT_GRANT) if classes is None else [c for c in GRANTABLE if c in classes]
+        if not grant:
+            raise KeysError(400, "give the key access to at least one group of models")
+        return grant
+
+    # -- invites -------------------------------------------------------------------------------
+
+    def load_invites(self, strict: bool = False) -> list:
+        """Open ones, and used ones for KEEP_DECIDED_DAYS (an answer that got lost is given again)."""
+        t = time.time()
+        return [v for v in self._read(self.invites_file, "invites", [], strict)
+                if isinstance(v, dict) and v.get("id") and (v.get("used", 0) > t - KEEP_DECIDED_DAYS * 86400 if v.get("used")
+                                                            else v.get("expires", 0) > t)]
+
+    def invite(self, name, classes=None, by: str = "admin", owner: bool = False) -> dict:
+        """The code is given out here, once; the host keeps its hash. `owner`: whoever uses it runs the host (too); only
+        from the host itself (`key invite NAME --owner`)."""
+        name, grant = clean_name(name), self._grant(classes)
+        if not name_ok(name):
+            raise KeysError(400, NAME_RULE)
+        t, code = time.time(), "mti_" + secrets.token_urlsafe(24)
+        with self.locked():
+            invites = self.load_invites(strict=True)
+            if sum(1 for v in invites if not v.get("used")) >= INVITES_MAX:
+                raise KeysError(429, "%d invites are open: cancel one first" % INVITES_MAX, "rate_limited")
+            why = self._taken(self.load_keys(strict=True), self.load_requests(), name)
+            if why:
+                raise KeysError(409, why, "conflict")
+            v = {"id": "ki_" + secrets.token_urlsafe(9), "name": name, "code": hash_key(code), "classes": grant, "by": by,
+                 "created": round(t, 3), "expires": round(t + INVITE_DAYS * 86400, 3)}
+            if owner:
+                v["owner"] = True
+            self._write(self.invites_file, {"invites": invites + [v]})
+        return {"id": v["id"], "name": name, "classes": grant, "expires": v["expires"], "code": code}
+
+    def invite_cancel(self, iid: str) -> None:
+        with self.locked():
+            invites = self.load_invites(strict=True)
+            left = [v for v in invites if v["id"] != iid or v.get("used")]
+            if len(left) == len(invites):
+                raise KeysError(404, "no such invite (it may have been used)", "not_found")
+            self._write(self.invites_file, {"invites": left})
+
+    def _invite(self, invites: list, code, client: str) -> dict:
+        t = time.time()
+        with self.mem:
+            tries = [x for x in self.wrong.get(client, []) if x > t - WRONG_S]
+        if len(tries) >= WRONG_MAX:
+            raise KeysError(429, "too many invites that don't work: try again in an hour", "rate_limited")
+        h = hash_key(code) if isinstance(code, str) and INVITE_RE.match(code) else ""
+        v = next((v for v in invites if h and hmac.compare_digest(h, str(v.get("code", "")))), None)
+        if v is None:
+            with self.mem:
+                if len(self.wrong) > 10000:
+                    self.wrong.clear()
+                self.wrong[client] = tries + [t]
+            raise KeysError(404, "this invite was used already, cancelled or has expired: ask for a new one", "not_found")
+        return v
+
+    def invite_look(self, code, client: str = "") -> dict:
+        """What an invite is for, before it is used."""
+        with self.locked():
+            v = self._invite([v for v in self.load_invites() if not v.get("used")], code, client)
+        return {"name": v["name"], "classes": v["classes"], "expires": v["expires"]}
+
+    def join(self, code, h, client: str = "") -> dict:
+        """An invite becomes a key. `h` is the SHA-256 of the key the person's device made."""
+        h = str(h or "").lower()
+        if not HASH_RE.match(h):
+            raise KeysError(400, "send the SHA-256 of the new key (64 hex characters)")
+        with self.locked():
+            invites = self.load_invites(strict=True)
+            v = self._invite(invites, code, client)
+            if v.get("used"):
+                if hmac.compare_digest(h, str(v.get("hash", ""))):      # sent again: its answer was lost on the way
+                    return {"name": v["name"], "classes": v["classes"]}
+                raise KeysError(404, "this invite was used already, cancelled or has expired: ask for a new one", "not_found")
+            keys = self.load_keys(strict=True)
+            why = self._taken(keys, self.load_requests(), v["name"], h, skip=v["id"])
+            if why:
+                raise KeysError(409, why, "conflict")
+            keys[v["name"]] = {"hash": h, "created": time.strftime("%Y-%m-%d"), "label": "invited", "classes": v["classes"],
+                               "approved_by": v["by"]}
+            if v.get("owner") is True:
+                keys[v["name"]]["approver"] = True
+            self.save_keys(keys)
+            v.update(used=round(time.time(), 3), hash=h)
+            v.pop("by", None)
+            self._write(self.invites_file, {"invites": invites})
+        return {"name": v["name"], "classes": v["classes"]}
+
+    # -- the keys, for the owner ------------------------------------------------------------------
+
+    def overview(self, me: str = "") -> dict:
+        """Every key and open invite. Never a hash."""
+        self.saw(me) if me and me != "admin" else None
+        with self.locked():
+            keys, invites = self.load_keys(), self.load_invites()
+        seen = self.seen if self.seen is not None else self._read(self.seen_file, "seen", {})
+        rows = [{"name": n, "created": m.get("created"), "used": seen.get(n), "disabled": bool(m.get("disabled")),
+                 "owner": bool(m.get("approver")), "you": n == me, "classes": m.get("classes") or list(DEFAULT_GRANT)}
+                for n, m in keys.items() if isinstance(m, dict)]
+        rows.sort(key=lambda r: (not r["you"], not r["owner"], r["disabled"], r["name"].casefold()))
+        return {"keys": rows, "invites": sorted(({k: v[k] for k in ("id", "name", "classes", "created", "expires")}
+                                                 for v in invites if not v.get("used")), key=lambda v: -v["created"]),
+                "classes": list(GRANTABLE), "default": list(DEFAULT_GRANT), "requests": self.requests_open()}
+
+    def _others(self, keys: dict, name, by: str) -> dict:
+        """The entry of a key that `by` may change: not their own, and not another owner's."""
+        meta = keys.get(name) if isinstance(name, str) else None
+        if not isinstance(meta, dict):
+            raise KeysError(404, "no such key", "not_found")
+        if name == by:
+            raise KeysError(403, "that is your own key: change it on the host itself", "forbidden")
+        if meta.get("approver") and by != "admin":
+            raise KeysError(403, "%s runs this host too: their key can only be changed on the host itself" % name, "forbidden")
+        return meta
+
+    def change(self, name, by: str, disabled=None, classes=None) -> dict:
+        with self.locked():
+            keys = self.load_keys(strict=True)
+            meta = self._others(keys, name, by)
+            if disabled is not None:
+                if not isinstance(disabled, bool):
+                    raise KeysError(400, "disabled is true or false")
+                meta["disabled"] = disabled
+            if classes is not None:
+                meta["classes"] = self._grant(classes)
+            self.save_keys(keys)
+        return {"name": name, "disabled": bool(meta.get("disabled")), "classes": meta.get("classes") or list(DEFAULT_GRANT)}
+
+    def remove(self, name, by: str) -> dict:
+        """A key and what the host has about its person, for good."""
+        with self.locked():
+            meta = self._others(self.load_keys(strict=True), name, by)
+            self._remove(name, meta)
+        return self._forgotten(name, meta)
+
+    def delete_own(self, name: str, raw_key: str) -> dict:
+        """By its holder."""
+        if name in RESERVED or not raw_key:
+            raise KeysError(403, "this key cannot be deleted here", "forbidden")
+        with self.locked():
+            keys = self.load_keys(strict=True)
+            meta = keys.get(name)
+            if not isinstance(meta, dict) or not hmac.compare_digest(str(meta.get("hash", "")), hash_key(raw_key)):
+                raise KeysError(403, "send this request with the key you are deleting", "forbidden")
+            if meta.get("approver") and not any(isinstance(m, dict) and m.get("approver") and not m.get("disabled")
+                                                for n, m in keys.items() if n != name):
+                raise KeysError(409, "you run this host, and no other key could manage it then: delete this one on the host itself",
+                                "conflict")
+            self._remove(name, meta)
+        return self._forgotten(name, meta)
+
+    def _forgotten(self, name: str, meta: dict) -> dict:
+        """Outside the lock: a reply being written is waited for."""
+        out = self.forget(name, meta) if self.forget else {"failed": []}
+        return {"deleted": True, "failed": list(out.get("failed") or [])}
+
+    def _remove(self, name: str, meta: dict) -> None:
+        """Caller holds the lock."""
+        keys = self.load_keys(strict=True)
+        keys.pop(name, None)
+        self.save_keys(keys)
+        self._write(self.retired_file, {"names": self.load_retired(),
+                                        "gone": dict(self._gone(), **{local_ai_forget.name_hash(same_name(name)): round(time.time())})})
+        hashes = [meta.get("hash")] + list(meta.get("replaced") or [])
+        self.save_requests([r for r in self.load_requests() if r.get("final") != name and r["hash"] not in hashes])
+        self._write(self.invites_file, {"invites": [v for v in self.load_invites() if v.get("hash") not in hashes]})
+        with self.mem:
+            self.seen = {k: v for k, v in (self.seen if self.seen is not None else self._read(self.seen_file, "seen", {})).items() if k != name}
+            self._write(self.seen_file, {"seen": self.seen})
 
     # -- replacing a key -----------------------------------------------------------------------
 

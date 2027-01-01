@@ -38,7 +38,8 @@ from pathlib import Path
 HOME = Path.home()
 LOG = HOME / ".local_ai" / "logs" / "host-metrics.jsonl"
 KEY_FILE = HOME / ".local_ai" / "router.key"
-CONF_DIR = Path(__file__).resolve().parent / "model-config"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import local_ai_models  # noqa: E402  which model-config/*.conf count here
 ROUTER = "http://127.0.0.1:8100/router/status"
 SLOW_S, FAST_S = 15.0, 5.0
 ROTATE_BYTES = 64 * 1024 * 1024
@@ -159,7 +160,7 @@ def thermal() -> dict:
 def port_map() -> dict[str, int]:
     """name -> port for every chat model conf plus the media services."""
     ports = dict(EXTRA_PORTS)
-    for conf in sorted(CONF_DIR.glob("*.conf")):
+    for conf in local_ai_models.conf_files():
         text = conf.read_text()
         p = re.search(r"^PORT=(\d+)", text, re.M)
         if p:

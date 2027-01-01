@@ -5,7 +5,7 @@ The kit's server (comfyui-mcp/server.py) is stdio-only and pins ComfyUI to
 the loopback address, so it cannot run on a friend's machine. This wrapper
 imports it unchanged and re-serves the same 46 tools over streamable HTTP on
 127.0.0.1:8200. The funnel path /comfy then exposes it as
-https://mtplx-host.taild96075.ts.net/comfy/mcp, and the client installer
+https://<your-host>/comfy/mcp, and the client installer
 writes that URL into opencode.jsonc under mcp.servers.comfyui.
 
 Kit location: ~/.local_ai/comfyui-kit-v3 (rsync'd from the laptop's Downloads;
@@ -60,13 +60,9 @@ settings.streamable_http_path = "/mcp"
 # DNS-rebinding guard would 421 it otherwise.
 ts = getattr(settings, "transport_security", None)
 if ts is not None:
-    _pub = secure._public_url()   # ~/.local_ai/public-url on a new host, else the current one
-    ts.allowed_hosts = list(ts.allowed_hosts) + sorted({
-        "mtplx-host.taild96075.ts.net", _pub.split("://", 1)[1], "*.ts.net", "169.254.12.162",
-    })
-    ts.allowed_origins = list(ts.allowed_origins) + sorted({
-        "https://mtplx-host.taild96075.ts.net", _pub,
-    })
+    _pub = secure._public_url()
+    ts.allowed_hosts = list(ts.allowed_hosts) + sorted({_pub.split("://", 1)[1], "*.ts.net"})
+    ts.allowed_origins = list(ts.allowed_origins) + [_pub]
 
 
 # --- Status-page routes: /health and /v1/queue -----------------------------

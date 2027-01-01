@@ -55,6 +55,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import local_ai_review as review
+import local_ai_site
 import local_ai_vault as vault
 from local_ai_access import may_use
 
@@ -64,16 +65,7 @@ HOME = Path.home()
 KEYS_FILE = HOME / ".local_ai" / "router-keys.json"
 ADMIN_KEY_FILE = HOME / ".local_ai" / "router.key"
 JOBS_ROOT = Path(os.environ.get("COMFY_JOBS_DIR", str(HOME / ".local_ai" / "comfy-jobs")))
-def _public_url() -> str:
-    """This host's public URL. setup/newhost.py writes ~/.local_ai/public-url on a new host, so
-    download links are right before the repos are re-pointed with setup/set-host-url.sh."""
-    try:
-        u = (HOME / ".local_ai" / "public-url").read_text().strip().rstrip("/")
-        if u.startswith("https://"):
-            return u
-    except OSError:
-        pass
-    return "https://mtplx-host.taild96075.ts.net"
+_public_url = local_ai_site.public_url
 
 
 PUBLIC_BASE = os.environ.get("COMFY_PUBLIC_BASE", _public_url() + "/comfy")
