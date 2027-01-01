@@ -204,7 +204,10 @@ def main() -> int:
         # (audit M6); the page shows no sessions
         status.pop("sessions", None)
         # Access class per model / service (public: who may use it, not who has it).
-        for key, m in status.get("models", {}).items():
+        # A model that is only there to show the host (class "demo") is listed while it runs and takes memory, not otherwise.
+        status["models"] = {k: m for k, m in status.get("models", {}).items()
+                            if capability_class(k) != "demo" or m.get("status") != "stopped"}
+        for key, m in status["models"].items():
             m["access"] = capability_class(key)
             m["need_gb"] = conf_base_gb(key)
         for key, m in status["media"].items():

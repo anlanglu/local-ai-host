@@ -907,12 +907,12 @@ A model's window on a host is at most what the memory budget holds beside its we
 ### Showing the host to someone who should see nothing else
 
 Apple's reviewers, for the app: they need a key that works while they look, and a standard model. The class `demo` is in no
-key's default access and everyone else's lists leave its models out.
+key's default access and everyone else's lists leave its models out (Live Status shows one only while it runs).
 
 ```bash
 echo '{"also": ["qwen9b"]}' > ~/.local_ai/models.json       # the small model, beside the usual ones
+./local-ai-router.sh model set qwen9b demo                   # before the restart: a model without a class is everyone's
 ./local-ai-router.sh queue-restart
-./local-ai-router.sh model set qwen9b demo
 ./local-ai-router.sh key invite "App Review" --classes demo # one link per reviewer: open it once, put the key in the review notes
 ./local-ai-router.sh key disable "App Review"               # between reviews
 ```
