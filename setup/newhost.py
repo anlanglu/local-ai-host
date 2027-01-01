@@ -697,9 +697,10 @@ def memory_plan(plan: Plan) -> None:
     if real and abs(real - ram) > max(4, ram * 0.05):
         log(f"NOTE: --ram {ram} but this Mac has {real} GB. Using {ram} as asked.")
     # a big host leaves macOS 24 GB; a small one runs one small model and nothing else
-    plan.budget = int(min(round(ram * 0.78), ram - 24)) if ram >= 48 else ram - 9
+    # (16 GB: 9, because the smallest model takes 7.5 and needs room for a chat beside it)
+    plan.budget = int(min(round(ram * 0.78), ram - 24)) if ram >= 48 else max(ram - 9, 9)
     plan.margin = 6 if ram >= 48 else 2
-    if plan.budget < 7:
+    if ram < 16:
         die(f"{ram} GB of memory isn't enough for a host; it needs 16 GB")
     log(f"Memory: {ram} GB RAM -> {plan.budget} GB for models (macOS keeps {ram - plan.budget} GB), margin {plan.margin} GB")
     for st, need in LEASES.items():

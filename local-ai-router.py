@@ -572,6 +572,18 @@ def kv_bytes(tokens: int, spec: Spec) -> int:
     return int(raw * 1.10) + 256 * 1024 * 1024
 
 
+def fit_window(spec: Spec, budget: int) -> Spec:
+    """The model with no bigger window than this host's budget holds beside its weights. Without this a small
+    Mac would promise the conf's whole window, and a chat that grew past what fits would wait in line for
+    memory that can never come free. Every window on a big host fits, so nothing changes there."""
+    left = budget - spec.base_bytes - kv_bytes(0, spec)
+    fits = int(left / (spec.kv_kib * 1024 * 1.10)) if spec.kv_kib > 0 else spec.context
+    if left <= 0 or fits >= spec.context:
+        return spec                             # doesn't load at all (setup says so), or has room
+    context = max(fits // 4096 * 4096, 4096)
+    return replace(spec, context=context, output=min(spec.output, context // 4))
+
+
 # For a conf without CHECK_FILES (every conf has one). This was the MTPLX engine's pack list
 # (mtplx_runtime.json, mtp.safetensors) until that engine went, 2026-12-22.
 REQUIRED_MODEL_FILES = (
@@ -3941,6 +3953,12 @@ def cmd_serve(args: argparse.Namespace) -> int:
         )
         return 2
 
+    for s in SPECS:
+        f = fit_window(s, int(args.budget_gb * 1e9))
+        if f != s:
+            log.info("%s: window %d instead of %d, what fits %.0f GB", s.key, f.context, s.context, args.budget_gb)
+    set_specs(tuple(fit_window(s, int(args.budget_gb * 1e9)) for s in SPECS))
+
     admin = ensure_admin_key()
     Handler.key_store = KeyStore(admin)
     Handler.keys = local_ai_keys.Keys(KEYS_FILE, rekey=connections_rekey)
@@ -4216,7 +4234,7 @@ def with_small_test(specs: tuple[Spec, ...]) -> tuple[Spec, ...]:
 
 
 def set_specs(specs: tuple[Spec, ...]) -> tuple[Spec, ...]:
-    """Swap the model table (tests only). Returns the old one, to put back the same way."""
+    """Swap the model table (at the start, and in tests). Returns the old one, to put back the same way."""
     global SPECS, BY_KEY, BY_PROVIDER, BY_MODEL_ID
     old = SPECS
     SPECS = tuple(specs)
@@ -4757,6 +4775,14 @@ def _selftest(_args: argparse.Namespace) -> int:
     kv = kv_bytes(76_000, ink)
     expect = 76_000 * ink.kv_kib * 1024 * 1.10 + 256 * 1024 * 1024
     assert abs(kv - expect) < 1e6 and 1e9 < kv < 12e9, kv
+
+    # a window never bigger than the budget holds: on a small host a full one must still fit, on a big one nothing changes
+    little = replace(ink, base_gb=7.5, kv_kib=31, context=98304)
+    cut = fit_window(little, 9_000_000_000)
+    assert cut.context == 32768 and cut.output == 8192, (cut.context, cut.output)
+    assert cut.base_bytes + kv_bytes(cut.context, cut) <= 9_000_000_000 < little.base_bytes + kv_bytes(little.context, little)
+    assert all(fit_window(s, 100_000_000_000) == s for s in load_specs())
+    assert fit_window(little, 7_000_000_000) == little          # its weights don't fit: nothing to cut
 
     # lookup paths
     assert resolve_key({"model": ink.model_id}, None) == SMALL_TEST

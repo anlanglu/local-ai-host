@@ -901,6 +901,9 @@ Every host serves its own copy of the chat page at `/status/chat.html`: on a hos
 ["qwen9b"]}` the usual ones and these. The two optional ones, Qwen3.5 9B and 4B (4-bit, standard, small), are what
 `setup/new-host.sh` gives a Mac that the big models don't fit.
 
+A model's window on a host is at most what the memory budget holds beside its weights (`fit_window` in the router, at start): on a
+16 GB Mac the 4B has 32k instead of its 98k. Otherwise a chat that grew past it would wait for memory that never comes free.
+
 ### Showing the host to someone who should see nothing else
 
 Apple's reviewers, for the app: they need a key that works while they look, and a standard model. The class `demo` is in no

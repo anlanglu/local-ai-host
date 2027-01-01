@@ -1,0 +1,185 @@
+{
+ "key": "qwen4b",
+ "model_id": "local-ai-qwen3.5-4b",
+ "port": 8021,
+ "parallel": 2,
+ "config": {
+  "CONTEXT_WINDOW": "131072",
+  "KV_QUANT": "q8",
+  "BASE_GB": "5.5",
+  "KV_KIB": "34",
+  "PARALLEL": "2",
+  "MTP": null
+ },
+ "overrides": {},
+ "hardware": {
+  "type": "meta",
+  "ts": 1798805085.012928,
+  "chip": "Apple M5 Max",
+  "model": "Mac17,10",
+  "cores_total": "18 (6 Super and 12 Performance)",
+  "gpu_cores": "40",
+  "ram_gb": 128,
+  "macos": "27.3",
+  "gpu_wired_limit_mb": 0,
+  "swap_total_gb": 2.0,
+  "disk_free_gb": 6004,
+  "sampler": {
+   "slow_s": 15.0,
+   "fast_s": 5.0
+  }
+ },
+ "tested_ctx_window": 131072,
+ "started": "2027-01-01 04:04:45",
+ "rungs": [
+  {
+   "peak_sampled_gb": 4.98,
+   "peak_phys_gb": 5.72,
+   "target": 1000,
+   "answer": "Z2J8VN",
+   "prompt_tokens": 921,
+   "ttft_s": 0.35,
+   "prefill_tok_s": 2628.0,
+   "decode_tok_s": null,
+   "needle_ok": true,
+   "peak_gb": 5.72,
+   "settled_gb": 4.39,
+   "swap_gb": 1.24
+  },
+  {
+   "peak_sampled_gb": 7.05,
+   "peak_phys_gb": 7.1,
+   "target": 32000,
+   "answer": "CN6LQC",
+   "prompt_tokens": 31776,
+   "ttft_s": 12.39,
+   "prefill_tok_s": 2564.0,
+   "decode_tok_s": null,
+   "needle_ok": true,
+   "peak_gb": 7.1,
+   "settled_gb": 5.46,
+   "swap_gb": 1.24
+  },
+  {
+   "peak_sampled_gb": 8.15,
+   "peak_phys_gb": 8.2,
+   "target": 64000,
+   "answer": "5XGNT6",
+   "prompt_tokens": 63272,
+   "ttft_s": 30.91,
+   "prefill_tok_s": 2047.0,
+   "decode_tok_s": null,
+   "needle_ok": true,
+   "peak_gb": 8.2,
+   "settled_gb": 6.55,
+   "swap_gb": 1.24
+  },
+  {
+   "peak_sampled_gb": 10.08,
+   "peak_phys_gb": 10.21,
+   "target": 120000,
+   "answer": "8B6ZJ7",
+   "prompt_tokens": 118553,
+   "ttft_s": 60.2,
+   "prefill_tok_s": 1969.0,
+   "decode_tok_s": null,
+   "needle_ok": true,
+   "peak_gb": 10.21,
+   "settled_gb": 8.43,
+   "swap_gb": 1.24
+  }
+ ],
+ "load_s": 25.7,
+ "start_rc": 0,
+ "footprint_loaded_gb": 4.07,
+ "seed": 1798805113,
+ "chars_per_token": 4.98,
+ "footprint_warm_gb": 4.37,
+ "raw_probe": {
+  "id": "chatcmpl-697f6033",
+  "object": "chat.completion",
+  "created": 1798805117,
+  "model": "local-ai-qwen3.5-4b",
+  "choices": [
+   {
+    "index": 0,
+    "message": {
+     "role": "assistant",
+     "content": "pong"
+    },
+    "finish_reason": "stop"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 19,
+   "completion_tokens": 1,
+   "total_tokens": 20,
+   "input_tokens": 19,
+   "output_tokens": 1,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   },
+   "time_to_first_token": 0.07,
+   "total_time": 0.09,
+   "prompt_eval_duration": 0.07,
+   "generation_duration": 0.02,
+   "prompt_tokens_per_second": 270.52,
+   "generation_tokens_per_second": 64.19
+  }
+ },
+ "decode_short": {
+  "completion_tokens": 320,
+  "decode_tok_s": 92.3,
+  "ttft_s": 0.08
+ },
+ "decode_prose": {
+  "runs_tok_s": [
+   87.3,
+   88.0,
+   87.8
+  ],
+  "median_tok_s": 87.8
+ },
+ "decode_after_30k": {
+  "prompt_tokens": 29729,
+  "completion_tokens": 320,
+  "decode_tok_s": 110.0,
+  "prefill_tok_s": 4129.0
+ },
+ "concurrency": [
+  {
+   "label": "short",
+   "n": 2,
+   "prompt_tokens_each": 500,
+   "wall_s": 1.1,
+   "agg_completion_tok_s": 96.3,
+   "per_req_decode_tok_s": [
+    63.1,
+    107.8
+   ],
+   "peak_gb": 6.28,
+   "errors": []
+  },
+  {
+   "label": "long",
+   "n": 2,
+   "prompt_tokens_each": 32000,
+   "wall_s": 18.1,
+   "agg_completion_tok_s": 8.7,
+   "per_req_decode_tok_s": [
+    113.8,
+    12.3
+   ],
+   "peak_gb": 8.3,
+   "errors": []
+  }
+ ],
+ "footprint_end_gb": 5.61,
+ "phys_footprint_peak_gb": 10.21,
+ "swap_start_gb": 1.24,
+ "swap_end_gb": 1.24,
+ "finished": "2027-01-01 04:07:56"
+}

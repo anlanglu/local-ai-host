@@ -1185,7 +1185,9 @@ class AgentRunner:
                                   "input": ["text", "image"] if t.vision else ["text"],
                                   "output": ["text"],
                                   "reasoning": {"supported": True}},
-                 "limit": {"context": int(context_len or 131072), "output": OUTPUT.get(t.provider, 16384)}}
+                 "limit": {"context": int(context_len or 131072),
+                           # a small host's small window: a quarter of it, or there is no room left to read in
+                           "output": min(OUTPUT.get(t.provider, 16384), int(context_len or 131072) // 4)}}
         full = f"{t.provider}/{t.model}"
         cfg = {
             "$schema": "https://opencode.ai/config.json",
