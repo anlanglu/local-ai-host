@@ -1,0 +1,157 @@
+{
+ "key": "qwen9b",
+ "model_id": "local-ai-qwen3.5-9b",
+ "port": 8020,
+ "parallel": 2,
+ "config": {
+  "CONTEXT_WINDOW": "131072",
+  "KV_QUANT": "q8",
+  "BASE_GB": "9",
+  "KV_KIB": "34",
+  "PARALLEL": "2",
+  "MTP": null
+ },
+ "overrides": {},
+ "hardware": {
+  "type": "meta",
+  "ts": 1798808582.91237,
+  "chip": "Apple M5 Max",
+  "model": "Mac17,10",
+  "cores_total": "18 (6 Super and 12 Performance)",
+  "gpu_cores": "40",
+  "ram_gb": 128,
+  "macos": "27.3",
+  "gpu_wired_limit_mb": 0,
+  "swap_total_gb": 2.0,
+  "disk_free_gb": 5960,
+  "sampler": {
+   "slow_s": 15.0,
+   "fast_s": 5.0
+  }
+ },
+ "tested_ctx_window": 131072,
+ "started": "2027-01-01 05:03:02",
+ "rungs": [
+  {
+   "peak_sampled_gb": 10.43,
+   "peak_phys_gb": 10.48,
+   "target": 48000,
+   "answer": "PF43ZQ",
+   "prompt_tokens": 47948,
+   "ttft_s": 37.22,
+   "prefill_tok_s": 1288.0,
+   "decode_tok_s": null,
+   "needle_ok": true,
+   "peak_gb": 10.48,
+   "settled_gb": 8.94,
+   "swap_gb": 1.24
+  },
+  {
+   "peak_sampled_gb": 11.6,
+   "peak_phys_gb": 11.65,
+   "target": 80000,
+   "answer": "9JEGF4",
+   "prompt_tokens": 79947,
+   "ttft_s": 77.18,
+   "prefill_tok_s": 1036.0,
+   "decode_tok_s": null,
+   "needle_ok": true,
+   "peak_gb": 11.65,
+   "settled_gb": 10.03,
+   "swap_gb": 1.24
+  },
+  {
+   "peak_sampled_gb": 12.18,
+   "peak_phys_gb": 12.49,
+   "target": 96000,
+   "answer": "LD5R6W",
+   "prompt_tokens": 96403,
+   "ttft_s": 104.26,
+   "prefill_tok_s": 925.0,
+   "decode_tok_s": null,
+   "needle_ok": true,
+   "peak_gb": 12.49,
+   "settled_gb": 10.6,
+   "swap_gb": 1.24
+  },
+  {
+   "peak_sampled_gb": 13.05,
+   "peak_phys_gb": 13.72,
+   "target": 120000,
+   "answer": "ZY7SSG",
+   "prompt_tokens": 120298,
+   "ttft_s": 141.62,
+   "prefill_tok_s": 849.0,
+   "decode_tok_s": null,
+   "needle_ok": true,
+   "peak_gb": 13.72,
+   "settled_gb": 11.4,
+   "swap_gb": 1.24
+  }
+ ],
+ "load_s": 9.5,
+ "start_rc": 0,
+ "footprint_loaded_gb": 6.99,
+ "seed": 1798808595,
+ "chars_per_token": 5.04,
+ "footprint_warm_gb": 7.28,
+ "raw_probe": {
+  "id": "chatcmpl-72d8873a",
+  "object": "chat.completion",
+  "created": 1798808599,
+  "model": "local-ai-qwen3.5-9b",
+  "choices": [
+   {
+    "index": 0,
+    "message": {
+     "role": "assistant",
+     "content": "pong"
+    },
+    "finish_reason": "stop"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 19,
+   "completion_tokens": 1,
+   "total_tokens": 20,
+   "input_tokens": 19,
+   "output_tokens": 1,
+   "prompt_tokens_details": {
+    "cached_tokens": 12
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   },
+   "time_to_first_token": 0.11,
+   "total_time": 0.14,
+   "prompt_eval_duration": 0.11,
+   "generation_duration": 0.03,
+   "prompt_tokens_per_second": 63.74,
+   "generation_tokens_per_second": 31.31
+  }
+ },
+ "decode_short": {
+  "completion_tokens": 320,
+  "decode_tok_s": 43.7,
+  "ttft_s": 0.12
+ },
+ "decode_prose": {
+  "runs_tok_s": [
+   84.6,
+   73.4,
+   46.9
+  ],
+  "median_tok_s": 73.4
+ },
+ "decode_after_30k": {
+  "prompt_tokens": 30147,
+  "completion_tokens": 320,
+  "decode_tok_s": 38.2,
+  "prefill_tok_s": 1206.0
+ },
+ "footprint_end_gb": 8.85,
+ "phys_footprint_peak_gb": 13.72,
+ "swap_start_gb": 1.24,
+ "swap_end_gb": 1.24,
+ "finished": "2027-01-01 05:10:29"
+}
