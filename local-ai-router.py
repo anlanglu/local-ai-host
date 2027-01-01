@@ -5170,6 +5170,8 @@ def _selftest(_args: argparse.Namespace) -> int:
         if _s.key == SMALL_TEST:
             continue
         _p = _pub[_s.provider]
+        if not _s.efforts:                      # a small model that doesn't think: no picker
+            continue
         assert len(_p["efforts"]) > 1 and _p["effort_default"] in _p["efforts"], (_s.key, _p)
         assert [EFFORT_RANK[e] for e in _p["efforts"]] == sorted(EFFORT_RANK[e] for e in _p["efforts"]), _s.key
     if local_ai_chatjobs is not None:

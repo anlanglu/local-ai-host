@@ -64,9 +64,10 @@ class Site:
         if self.first or not pairs:
             return data
         s = data.decode("utf-8")
+        s = s.replace(APP_GUIDE, "\0")              # the app's own pages are the same for every host
         for a, b in pairs:
             s = s.replace(a, b)
-        return s.encode("utf-8")
+        return s.replace("\0", APP_GUIDE).encode("utf-8")
 
 
 class CORSRequestHandler(SimpleHTTPRequestHandler):
