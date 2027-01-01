@@ -5847,7 +5847,8 @@ def _keys_selftest() -> int:
            and not http("POST", "/v1/keys/change", OWNER, {"name": "Ivy", "disabled": False})[1]["disabled"] and http("GET", "/v1/key", IVY)[0] == 200,
            "a key turned off and on again")
         ok(http("POST", "/v1/keys/change", OWNER, {"name": "Ivy", "classes": ["demo"]})[1]["classes"] == ["demo"]
-           and http("GET", "/v1/key", IVY)[1]["classes"] == ["demo"] and http("GET", "/v1/models", IVY)[1]["data"] == []
+           and http("GET", "/v1/key", IVY)[1]["classes"] == ["demo"] and [m["id"] for m in http("GET", "/v1/models", IVY)[1]["data"]]
+           == [s.model_id for s in SPECS if ModelClassStore().class_of(s.key) == "demo"]      # this host's own classes
            and http("POST", "/v1/keys/change", OWNER, {"name": "Ivy", "classes": []})[0] == 400, "its access changed")
         # gone for good, by the owner or by its holder
         logs = tmp / "logs"

@@ -157,7 +157,7 @@ def selftest():
             ok(st == 200 and h["Access-Control-Allow-Origin"] == "*" and h["Cache-Control"] == "no-store", "the page is served")
             if first:
                 ok(page == (Path(SITE_DIR) / "chat.html").read_bytes() and js == (Path(SITE_DIR) / "chat.js").read_bytes()
-                   and ask(srv, "/index.html")[0] == 200 and ask(srv, "/app/privacy.html")[0] == 200, "the first host: the files as they are")
+                   and ask(srv, "/index.html")[0] == 200 and ask(srv, "/app/privacy.html")[0] == (200 if (Path(SITE_DIR) / "app" / "privacy.html").is_file() else 404), "the first host: the files as they are")
                 continue
             all_ = b"\n".join((page, js, sw, man)).decode()
             left = [w for w in ("Lucky", "Sourdough", "mtplx-host", "taild96075", "sourdough") if w in all_.replace(APP_GUIDE, "")]
