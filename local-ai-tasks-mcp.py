@@ -2495,9 +2495,9 @@ def selftest() -> None:  # noqa: C901 - one linear script
                          int(re.search(r"^MAX_OUTPUT=(\d+)", conf, re.M).group(1)))
         return out
     limits = reply_limits()
-    ok(limits["local-ai-mistral5u"][0] == 32768 and limits["local-ai-qwen4ou8"][0] == 16384
+    ok(limits["local-ai-mistral5u"][0] == limits["local-ai-glimmerou"][0] == 32768 and limits["local-ai-qwen4ou8"][0] == 16384
        and all(told <= takes for told, takes in limits.values()),
-       "the longest reply: more for Mistral, never more than the host takes")
+       "the longest reply: more for Mistral and Glimmer, never more than the host takes")
     text, err = tool(good, "delegate_task", {"task": "   "})
     ok(err and "`task` is required" in text, "empty task")
     text, err = tool(good, "delegate_task", {"task": "SLOW one", "wait_seconds": 0, "mode": "text"})
