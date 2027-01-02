@@ -137,7 +137,7 @@ KV_KIB MAX_OUTPUT`. Optional: `MODEL_ORG` (HF org, default Youssofal),
 `VISION` (no = router refuses image input; also mark the provider in the installers'
 `TEXT_ONLY` set), `FAST_LANE` (yes = the always-loaded fast lane, at most one model;
 see the router docstring; no model uses it since the 9B was retired on 2026-12-08), `ENGINE` (`omlx`, the default and only engine), `CHECK_FILES` (must-exist files, completion marker LAST),
-`CHECK_DOWNLOAD`, `NOTE`, `OMLX_MEMORY_GUARD_GB`, `TRUST_REMOTE_CODE`
+`CHECK_DOWNLOAD`, `PACK_REPO` (a pack made on a host: the published one a new host downloads instead), `NOTE`, `OMLX_MEMORY_GUARD_GB`, `TRUST_REMOTE_CODE`
 (`yes` = oMLX may run the pack's own Python; see the oMLX section), `MTP` (oMLX only:
 `yes`/`no` = multi-token prediction; oMLX leaves it off unless told, even for "-mtp"
 packs. Check the pack really has MTP tensors (`mtp.` keys in

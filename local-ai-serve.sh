@@ -319,6 +319,11 @@ case "$cmd" in
     OMLX_SCAN_DIR="$HOME/.local_ai/omlx-models/$MODEL"
     mkdir -p "$OMLX_SCAN_DIR"
     [ -e "$OMLX_SCAN_DIR/$PACK" ] || ln -s "$MODEL_PATH" "$OMLX_SCAN_DIR/$PACK"
+    # A pack this model had before (glimmerou went from 16-bit to 8-bit on 2027-01-02): with its link still
+    # here oMLX would serve both under one name. Only the link goes, never the files behind it.
+    for old in "$OMLX_SCAN_DIR"/*; do
+      if [ -L "$old" ] && [ "${old##*/}" != "$PACK" ]; then rm -f "$old"; fi
+    done
     # The router forwards the *client's* key to engines; oMLX would reject
     # it as its own. Loopback bind + these two settings makes oMLX accept
     # requests without an engine key, which is what loopback needs.
@@ -423,6 +428,10 @@ changed = False
 if m.get("model_alias") != os.environ["OMLX_ALIAS"]:
     m["model_alias"] = os.environ["OMLX_ALIAS"]
     changed = True
+for k, v in models.items():                     # the name belongs to one pack: not to the one before it as well
+    if v is not m and isinstance(v, dict) and v.get("model_alias") == os.environ["OMLX_ALIAS"]:
+        del v["model_alias"]
+        changed = True
 if os.environ["OMLX_TRUST"] == "yes" and not m.get("trust_remote_code"):
     m["trust_remote_code"] = True
     changed = True

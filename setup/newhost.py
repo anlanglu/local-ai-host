@@ -1067,10 +1067,13 @@ def download_all(plan: Plan, items: list, only_missing_jobs=None) -> None:
             d = MT / "models" / f"{m['org']}--{m['pack']}"
             if only_missing_jobs is not None and not any(j.rel == d.name for j in only_missing_jobs):
                 continue
-            log(f"  chat model {m['key']}: {m['org']}/{m['pack']}")
+            # conf PACK_REPO: where to get a pack that was made on a host and isn't on Hugging Face under
+            # its own name (glimmerou, 2027-01-02): somebody's copy made the same way from the same model.
+            repo = m["conf"].get("PACK_REPO") or f"{m['org']}/{m['pack']}"
+            log(f"  chat model {m['key']}: {repo}")
             # conf PACK_EXCLUDE: repo files that must stay out of the pack folder (oMLX loads
-            # every *.safetensors there; glimmerou's repo also holds its 7 MB edit file).
-            if hf_download(f"{m['org']}/{m['pack']}", d,
+            # every *.safetensors there).
+            if hf_download(repo, d,
                            exclude=m["conf"].get("PACK_EXCLUDE", "").split()):
                 if not safetensors_ok(d):
                     die(f"{d} has a damaged .safetensors file; delete it and run again")

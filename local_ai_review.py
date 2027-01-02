@@ -35,7 +35,7 @@ ROUTER_URL = "http://127.0.0.1:8100"
 REVIEW_MODELS = (
     ("local-ai-mistral-5-nano-95b-a7b-openuncensored", 66.5),  # mistral5u (the default chat model)
     ("local-ai-qwen4-35b-a3b-openuncensored-8bit", 68.0),   # qwen4ou8
-    ("local-ai-muse-glimmer-1.5-30b-openuncensored", 67.5), # glimmerou (dense, bf16, 2026-12-22)
+    ("local-ai-muse-glimmer-1.5-30b-openuncensored", 41.0), # glimmerou (dense, 8-bit since 2027-01-02)
 )
 REVIEW_MODEL_ALLOW = tuple(m for m, _ in REVIEW_MODELS)
 REVIEW_MODEL_DEFAULT = REVIEW_MODELS[0][0]   # when the router cannot be asked

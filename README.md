@@ -52,7 +52,7 @@ so only prompts and token streams cross the wire (~1.2 MB/s upload).
 |---|---|---|
 | `local-ai-mistral5u` | Mistral 5 Nano 95B-A7B OpenUncensored, MoE, native MXFP4 experts *(restricted; the default)* | none |
 | `local-ai-qwen4ou8` | Qwen4 35B-A3B OpenUncensored 8-bit *(restricted)* | 6 GB |
-| `local-ai-glimmerou` | Muse Glimmer 1.5 30B OpenUncensored, dense, bf16 *(restricted)* | none |
+| `local-ai-glimmerou` | Muse Glimmer 1.5 30B OpenUncensored, dense, 8-bit *(restricted)* | none |
 
 Every key a person has includes `restricted`, and a new one gets it by default (`key add`, key
 requests): without it a key can use no chat model.
@@ -353,7 +353,32 @@ BASE 67.5, KV 9, guard 95: it runs beside small leases only. By hand on the same
 pictures, Chinese, streaming (reasoning first).
 The uncensored pack measured the same (`glimmerou.json`, 1k/32k/128k: 62.4 GB loaded, peak 67.7 GB,
 prefill 486-746 tok/s, DFlash prose 16-33 tok/s, code ~78) and passed the same checks by hand on 8018;
-its conf takes glimmer's BASE/KV/window.
+its conf took glimmer's BASE/KV/window (now `glimmerou16.json`).
+
+**Glimmer at 8-bit (live 2027-01-02; owner, 2027-01-01: "Is there another glimmer model, uncensored that would be a little
+faster ... maybe an 8 bit quantized one? Or can we use existing MLX tools to quantize the model we already have?").** glimmerou
+runs an 8-bit pack made on this host from the 16-bit one, with oMLX's own quantizer (oQ8 "enhanced", 17.5 minutes): all 418
+language matrices at 8-bit, the other 1,018 tensors (the vision encoder among them) bit-identical, 33.4 GB instead of 59.6.
+Port, provider, model id, window and efforts stayed, so nobody had to change anything. Both on oMLX 0.8.10.dev2, the same
+questions, that night:
+
+| | 16-bit | 8-bit |
+|---|---|---|
+| Writing: explanation / Python / story, tok/s | 22 / 34 / 20 | 42 / 81 / 47 |
+| Predictable text, after a 30k prompt | 125, 66 | 230, 131 |
+| Plain prose, another prompt (3 runs) | 24-29 | 32.5-33 |
+| Reading a new prompt of 29k tokens, tok/s | 766 | 797 |
+| Loaded; peak with a 30k prompt; with 13 pictures | 62.3; 65.2; 76.0 GB | 36.2; 40.2; 50.3 GB |
+| The pretend trading check, its near-miss, meal totals (24 runs with tools, effort high) | 23 right, 47-85 s each | 24 right, 34-64 s each |
+| 70 generated questions (sums, dates, tables, orderings, code), effort low | 69 right | 70 right |
+| Eight harmless questions a censored model dodges | 8 answered | 8 answered |
+
+The two agree on 99.2% of 3,524 next words (greedy, 40 texts, as far as they were the same); where they part, the 16-bit itself
+gave both words about the same chance. Refusals weren't measured again beyond those eight. `results/M5Max-128GB/glimmerou.json`
+is the 8-bit, `glimmerou16_dev2.json` the 16-bit that night. BASE 41, KV 15: it still doesn't fit beside Mistral or Qwen, but does
+beside a 3D job. The 16-bit pack stays on the host until the owner has chosen (the conf's header says how to go back).
+A pack made here isn't on Hugging Face: conf `PACK_REPO` names a published one of the same kind for a new host. When a model's
+pack changes under the same name, the launcher takes the old one's link and oMLX name away (else oMLX would serve both).
 
 ### Mistral 5 Nano 95B-A7B OpenUncensored (2026-12-22)
 
